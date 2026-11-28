@@ -1,13 +1,12 @@
-"""PDBs for one production batch file (sbatch/run_production.sh, at runtime). A batch file holds one system per line:
+"""PDBs for one production batch file. A batch file holds one system per line:
 a chain of hyphenated three-letter residues, e.g. Ace-Ala-Lys-Nme, or two chains joined by "_" (a dimer,
 Ace-Ala-Nme_Lys-Asp). Caps: Ace at the N end, Nme (N-methyl amide) or Nhe (plain amide, -NH2) at the C end; an
 uncapped end is the charged terminus (tleap's N<res> / C<res> templates). Residues: the 20 standard ones, His (or Hie)
-as HIE; no other protonation states. Names are case-insensitive. Built extended by tleap (ff99SBildn template, as
-src/seq_to_pdb.py); dimers: chain B centred over chain A in x-y and stacked
+as HIE; no other protonation states. Names are case-insensitive. Built extended by tleap (ff99SBildn template);
+dimers: chain B centred over chain A in x-y and stacked
 GAP_A above it in z, checked to have no two atoms of different chains closer than MIN_SEP_A. Existing PDBs are kept
 (written atomically, so concurrent batches never see a partial file). Batch composition, n_states and run length are
-the allocator's (not checked here).
-md-runner env (tleap on PATH):
+the allocator's (not checked here). Needs AmberTools' tleap on PATH.
 usage: python build_production_pdbs.py BATCH_FILE PDB_DIR"""
 
 import os
