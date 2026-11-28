@@ -179,7 +179,8 @@ if GPU:  # same precision ("mixed": float32 terms), the two implementations
     check("pallas vs dense (mixed)", de < 1e-5 and df < 1e-4, f"dE rel {de:.1e} dF rel {df:.1e}; E {np.round(em, 1)}")
     check("mixed vs float64", np.abs((em - e) / e).max() < 1e-4, f"dE rel {np.abs((em - e) / e).max():.1e}")
     grad_p = np.asarray(jax.grad(lambda y: rx.make_energy_fn(spp)(tbp, y).sum())(xj))
-    check("jax.grad of the energy over the Pallas kernels == -forces", np.array_equal(grad_p, -fp))
+    err = np.abs(grad_p + fp).max() / np.abs(fp).max()
+    check("jax.grad of the energy over the Pallas kernels == -forces", err < 1e-5, f"rel {err:.1e}")
 
 # ---------------------------------------------------------------------------------------------- 3. dynamic systems
 _, params_b, x0_b = build(OTHERS)

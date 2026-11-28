@@ -4,7 +4,8 @@
 1. The package imports and builds both example systems (a capped monomer and a two-chain dimer with its COM restraint)
    for every force field.
 2. Energies and forces of the padded batch equal OpenMM's (Reference platform), for both XLA pair implementations.
-3. ``jax.grad`` of the energy equals minus the forces, in "float64" and "mixed" precision.
+3. ``jax.grad`` of the energy equals minus the forces (to the rounding of two compiled graphs), in "float64" and
+   "mixed" precision.
 """
 
 import sys
@@ -66,10 +67,10 @@ for ff in rx.FORCEFIELDS:
             tables_d = rx.pair_tables(spec_d, rx.make_atom_tables(spec_d, systems))
             energy, force = rx.make_energy_fn(spec_d), rx.make_force_fn(spec_d)
             grad = np.asarray(jax.grad(lambda y: energy(tables_d, y).sum())(jnp.asarray(x)))  # noqa: B023
-            check(
-                f"{ff} {pair_mode} {dtype}: jax.grad of the energy == -forces",
-                np.array_equal(grad, -np.asarray(force(tables_d, x))),
-            )
+            forces = np.asarray(force(tables_d, x))
+            err = np.abs(grad + forces).max() / np.abs(forces).max()
+            tolerance = 1e-12 if dtype == "float64" else 1e-5  # float32 force terms in "mixed"
+            check(f"{ff} {pair_mode} {dtype}: jax.grad of the energy == -forces", err < tolerance, f"rel {err:.1e}")
 
 print("\nALL PASSED" if not failed else f"\nFAILED: {failed}")
 sys.exit(1 if failed else 0)
