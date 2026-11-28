@@ -1,7 +1,7 @@
 r"""Production simulations with replix, replica exchange (``--mode remd``, the default) or plain MD (``--mode md``).
 
-REMD: the protocol of md-runner's ``src/generate_remd.py`` (minimize -> optional anneal -> warmup -> DEO REMD), with
-the runs of one or more sequences (one run per sequence and seed) batched in one ``replix.make_remd``.
+REMD: minimize -> optional anneal -> warmup -> DEO REMD, with the runs of one or more sequences (one run per sequence
+and seed) batched in one ``replix.make_remd``.
 
 MD: the same pipeline with one replica per run at ``--temperature`` through ``replix.make_md``: minimize -> optional
 anneal (cooled to the temperature) -> warmup -> Langevin MD, every run of every sequence and seed in one batch, with
@@ -14,35 +14,35 @@ In either mode: Several ``--seq-idx`` are padded to the largest sequence's atom 
 (``replix.make_spec``); every replica then costs as much as one of the largest and each sequence's replicas are
 topped up to the largest sequence's count with throwaway copies, so batch sequences of similar size and n_states. Each
 batch is also rounded up to a multiple of ``--atom-multiple`` (default 4) atoms, even for one sequence: the force
-kernels ran 1.2-1.35x faster that way on an L40S. Each
-sequence keeps its own n_states (``--n-states``), ladder, minimized structure and run directories.
+kernels ran 1.2-1.35x faster that way on an L40S. Each sequence keeps its own n_states (``--n-states``), ladder,
+minimized structure and run directories.
 
-Starting structures: by default every replica of every run starts from the sequence's minimized PDB structure
-(``start.pdb``), and the runs of different seeds differ only in their random streams: the hot rungs of the ladder
-decorrelate them. ``--anneal``: every replica gets its own anneal from the minimized structure, heated from
-the bottom rung to ``--anneal-temp`` over ``--anneal-heat-ps``, held there for ``--anneal-hold-ps``, then cooled
+Starting structures: every system is minimized once (float64, all systems through one compiled function of the padded
+batch). By default every replica of every run starts from its sequence's minimized structure (``start.pdb``), and the
+runs of different seeds differ only in their random streams: the hot rungs of the ladder decorrelate them.
+``--anneal``: every replica gets its own anneal from the minimized structure (``replix.make_md``'s ``anneal``), heated
+from the bottom rung to ``--anneal-temp`` over ``--anneal-heat-ps``, held there for ``--anneal-hold-ps``, then cooled
 linearly to its own rung over ``--anneal-cool-ps`` (temperature updated every ``--anneal-update-ps``), with the
 production integrator (collision rate, timestep tiers by the current temperature; lengths in --timestep-fs steps, as
-production) and the production blow-up check after every update. Each replica starts REMD from its last frame and
+production), NaN retries and blow-up check on every update. Each replica starts REMD from its last frame and
 velocities (``anneal_snapshot.pdb``; ``start.pdb`` holds the minimized structure).
 
 Resumable: every ``--frames-per-chunk`` frames (one call of the sampler, its loop on the device) the new records go to
-``<run_dir>/chunks/`` and the sampler state to
-``<run_dir>/checkpoint.npz``. Rerunning the same command continues from there, exactly, and exits at once if the
-runs already reached ``--time-ns``; raising ``--time-ns`` extends them (the same as having asked for the longer run).
+``<run_dir>/chunks/`` and the sampler state to ``<run_dir>/checkpoint.npz``. Rerunning the same command continues from
+there, exactly, and exits at once if the runs already reached ``--time-ns``; raising ``--time-ns`` extends them (the
+same as having asked for the longer run).
 
-Randomness: run (seed s) of ``sequence`` has the root key ``rx.run_key(s, sequence)``, and the anneal,
-warmup and production draw from ``fold_in`` chains off it indexed by iteration (see replix.simulation.streams), so a run
-is
-the same whether its seeds (or other sequences) are batched together or run one per job, resumes exactly with no stream
+Randomness: run (seed s) of ``sequence`` has the root key ``streams.run_key(s, sequence)``, and the anneal, warmup and
+production draw from ``fold_in`` chains off it indexed by iteration (see replix.simulation.streams), so a run is the
+same whether its seeds (or other sequences) are batched together or run one per job, resumes exactly with no stream
 state to save, and a crash before the first checkpoint replays the same anneal and warmup.
 
-One directory per (sequence, seed) run, ``<out_root>/data/remd/<run_name>`` (``data/md`` for MD) with generate_remd's
-run naming:
-    run_settings.json (every argument, the rung count and ladder, the replix commit; a resume with different protocol
-    settings is refused; with --production-name the directory is just <sequence>_seed<s>),
+One directory per (sequence, seed) run, ``<out_root>/data/remd/<sequence>_seed<s>`` (``data/md`` for MD):
+    run_settings.json (every argument, the rung count and ladder, the COM restraint radius, the replix commit; a
+    resume with different protocol settings is refused),
     temperatures.txt, start.pdb (the minimized structure), with --anneal anneal_snapshot.pdb (the starting
-    structures, one model per rung), swap_rates.txt (cumulative, rewritten every chunk), checkpoint.npz
+    structures, one model per rung), swap_rates.txt (cumulative, rewritten every chunk), checkpoint.npz,
+    progress.tsv (a line per chunk: time, iteration, speed),
     chunks/chunk_<first iteration>.npz:
         iterations (n_it,), states (n_it, n_replicas) state held by each replica, potential (n_it, n_replicas) kJ/mol,
         accepted / proposed (n_it, n_states - 1) neighbour swaps (i <-> i+1),
@@ -52,22 +52,22 @@ run naming:
         nan_iterations / nan_states / nan_attempts (n_nan,): every propagation attempt that came back NaN and was
         retried with fresh noise, also counted in the log line of each chunk.
 
-    $JX -m replix.run_simulation --seq-file SEQUENCES.txt --seq-idx 0 [1 ...] --pdb-dir DIR \
-        --out-root ROOT --n-states 13 --min-temp 310 --max-temp 1000 --seeds 1 2 3 --anneal ...
-    $JX -m replix.run_simulation --mode md --temperature 300 --seq-file SEQUENCES.txt --seq-idx 0 [1 ...] \
-        --pdb-dir DIR --out-root ROOT --seeds 1 2 3 --steps-per-frame 250 --frames-per-chunk 1000 ...
+    python -m replix.run_simulation --seq-file SEQUENCES.txt --seq-idx 0 [1 ...] --pdb-dir DIR \
+        --out-root ROOT --forcefield gb99dms --n-states 13 --min-temp 300 --max-temp 1000 --seeds 1 2 3 --anneal ...
+    python -m replix.run_simulation --mode md --temperature 300 --seq-file SEQUENCES.txt --seq-idx 0 [1 ...] \
+        --pdb-dir DIR --out-root ROOT --forcefield gb99dms --seeds 1 2 3 --steps-per-frame 250 ...
 """
 
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import socket
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -79,23 +79,15 @@ import jax.numpy as jnp
 import numpy as np
 
 import replix as rx
-from replix.simulation import streams
-from replix.system import build
-from replix.system.batch import KB, PRECISIONS
+from replix.constants import PRECISIONS
+from replix.simulation import ladders, streams
+from replix.system import backbone, geometry, openmm_build
 
 if TYPE_CHECKING:
     from jax.typing import ArrayLike
 
-    from replix.simulation.dynamics import Propagator
     from replix.simulation.md import MD, MDState
     from replix.simulation.remd import REMD, REMDState
-    from replix.system.batch import BatchSpec
-
-FRICTION = 0.3  # 1/ps without --friction (hard-coded in generate_remd.py's LangevinDynamicsMove)
-# A replica that comes back from a swap interval finite but with a distance constraint off by more than this (relative)
-# has blown up without overflowing: fatal at once, never retried. Healthy states sit at the constraint tolerance.
-MAX_VIOLATION = 1e-2
-N_RESTART_ATTEMPTS = 4  # NaN recovery attempts per propagation, as in openmmtools
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -111,13 +103,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="one or more indices into --seq-file; several sequences share one batch, padded to the largest",
     )
     p.add_argument("--pdb-dir", required=True, help="flat directory of <sequence>.pdb")
-    p.add_argument("--out-root", required=True, help="runs go to <out-root>/data/remd/<run_name>")
-    p.add_argument(
-        "--production-name",
-        action="store_true",
-        help="name run directories <sequence>_seed<s> instead of encoding the settings; every run directory "
-        "gets run_settings.json, and a resume with different protocol settings is refused",
-    )
+    p.add_argument("--out-root", required=True, help="runs go to <out-root>/data/<mode>/<sequence>_seed<s>")
     p.add_argument(
         "--mode",
         choices=["remd", "md"],
@@ -189,7 +175,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--no-frame-velocities",
         dest="frame_velocities",
         action="store_false",
-        help="leave velocities out of the chunks' frames (checkpoints keep them; halves frame storage)",
+        help="record no velocity frames (checkpoints keep the velocities; halves frame memory and storage)",
     )
     p.add_argument("--forcefield", required=True, choices=list(rx.FORCEFIELDS))
     p.add_argument(
@@ -210,15 +196,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--com-restraint",
         action="store_true",
-        help="two-chain systems: flat-bottom COM restraint between the chains (replix.build.add_com_restraint; "
-        "no-op for one chain)",
+        help="two-chain systems: flat-bottom COM restraint between the chains "
+        "(replix.system.openmm_build.add_com_restraint; no-op for one chain)",
     )
     p.add_argument(
         "--com-r0-nm",
         type=float,
         default=None,
         help="default: 2.3 x (Rg_A + Rg_B), Rg = 0.2 nm * n_residues^0.6 per chain, at least 2.5 nm "
-        "(build.com_restraint_r0); "
+        "(openmm_build.com_restraint_r0); "
         "the radius is recorded in run_settings.json and a resume with a different one is refused",
     )
     p.add_argument(
@@ -228,7 +214,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         metavar=("LO", "HI"),
         help="instead of the default factor 2.3: radius = f x (Rg_A + Rg_B), f uniform on [LO, HI] per "
-        "sequence (ladders.jittered_com_r0_factor, stable-hash derived), still at least 2.5 nm; "
+        "sequence (jittered_com_r0_factor, stable-hash derived), still at least 2.5 nm; "
         "recorded as com_r0_nm",
     )
     p.add_argument("--com-k", type=float, default=1000.0, help="kJ/mol/nm^2")
@@ -236,8 +222,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--min-chain-separation-nm",
         type=float,
         default=None,
-        help="before and after minimizing, translate the last chain rigidly away (build.separate_chains) until no two "
-        "atoms of different chains are closer than this",
+        help="before and after minimizing, translate the last chain rigidly away (openmm_build.separate_chains) "
+        "until no two atoms of different chains are closer than this",
     )
     p.add_argument(
         "--start",
@@ -268,7 +254,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--anneal-hold-ps", type=float, default=300.0)
     p.add_argument("--anneal-cool-ps", type=float, default=600.0)
     p.add_argument("--anneal-update-ps", type=float, default=1.0)
-    p.add_argument("--friction", type=float, default=None, help="Langevin collision rate, 1/ps; default: 0.3")
+    p.add_argument("--friction", type=float, default=1.0, help="Langevin collision rate, 1/ps")
     p.add_argument(
         "--atom-multiple",
         type=int,
@@ -294,7 +280,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--constraint-kernel",
         default=None,
         choices=["float32", "float64"],
-        help="SHAKE/RATTLE sweeps through the fused Pallas kernel (replix.constraints; GPU) with "
+        help="SHAKE/RATTLE sweeps through the fused Pallas kernel (replix.kernels.constraints; GPU) with "
         "multipliers in this dtype: float64 is bit-identical to the XLA sweeps, float32 (bond vectors "
         "still differenced in float64) is ~2x cheaper with the same residuals; default: XLA",
     )
@@ -302,14 +288,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--pair-mode",
         default="dense",
         choices=["dense", "unique", "pallas"],
-        help="pair terms: dense XLA, unique-pair XLA, or the fused Pallas kernels (replix.nonbonded; GPU, "
+        help="pair terms: dense XLA, unique-pair XLA, or the fused Pallas kernels (replix.kernels.nonbonded; GPU, "
         "float32 compute); with --bonded pallas, 1.36-1.55x faster steps on an L40S (8-mer to tetramer)",
     )
     p.add_argument(
         "--bonded",
         default="xla",
         choices=["xla", "pallas"],
-        help="bonded terms through XLA or the fused Pallas kernel (replix.bonded; GPU, float32 compute); "
+        help="bonded terms through XLA or the fused Pallas kernel (replix.kernels.bonded; GPU, float32 compute); "
         "pallas: 9-25%% faster steps on an L40S (8-mer to tetramer batches), same forces to float32 rounding",
     )
     a = p.parse_args(argv)
@@ -334,7 +320,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         n.isdigit() and int(n) > (0 if a.mode == "md" else 1) for n in a.n_states
     ):
         p.error("--n-states: one integer > 1, or one per --seq-idx")
-    # one value for every sequence: stored as a plain int, as before (run_settings.json resume check)
+    # one value for every sequence: a plain int
     a.n_states = int(a.n_states[0]) if len(a.n_states) == 1 else [int(n) for n in a.n_states]
     a.constraints = None if a.constraints in ("None", "none", "null") else a.constraints
     if (a.hot_timestep_fs is None) != (a.timestep_cutoff_k is None):
@@ -369,40 +355,6 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def run_name(sequence: str, a: argparse.Namespace, n_states: int, seed: int) -> str:
-    """generate_remd's run directory name (plus _jit / _comjit tags for the jitter options), or with --production-name
-    just <sequence>_seed<s> (the settings are in the directory's run_settings.json).
-    """
-    if a.production_name:
-        return f"{sequence}_seed{seed}"
-    frame_steps = a.steps_per_swap * a.swaps_per_frame  # steps between frames
-    if a.mode == "md":
-        name = f"{sequence}_md{a.temperature:g}K_{a.timestep_fs}_{frame_steps}"
-    else:
-        name = f"{sequence}_{int(a.min_temp)}K-{int(a.max_temp)}K_{n_states}_{a.timestep_fs}_{frame_steps}"
-    if a.temp_jitter:  # _jit300-310-975: T_min mode, T_min upper end, T_max lower end
-        name += f"_jit{a.jitter_min_temp_mode:g}-{a.jitter_min_temp_to:g}-{a.jitter_max_temp_lo:g}"
-    if a.swaps_per_frame != 1:
-        name += f"_swap{a.steps_per_swap}"
-    if a.hot_timestep_fs is not None:  # one tier: _hot3above700K as before; several: _hot3above500K_2above700K
-        name += "_hot" + "_".join(
-            f"{h:g}above{c:g}K" for h, c in zip(a.hot_timestep_fs, a.timestep_cutoff_k, strict=False)
-        )
-    if a.hydrogen_mass is not None:
-        name += f"_hmr{a.hydrogen_mass:g}"
-    name += f"_{a.forcefield}"
-    if a.implicit_solvent_kappa is not None:
-        name += f"_kappa{a.implicit_solvent_kappa:g}"
-    if a.friction is not None:
-        name += f"_gamma{a.friction:g}"
-    if a.com_restraint and "_" in sequence:  # two chains (A_B)
-        name += "_com" + ("" if a.com_r0_nm is None else f"{a.com_r0_nm:g}nm")
-        if a.com_r0_factor_jitter is not None:
-            name += "jit{:g}-{:g}".format(*a.com_r0_factor_jitter)
-    name += f"_anneal{seed}" if a.anneal else f"_seed{seed}"
-    return name
-
-
 # Arguments that may differ on a resume (run length, chunking, paths, which runs are batched together); every other one
 # is part of the protocol and must match the run's run_settings.json. n_states: the run's own rung count and ladder are
 # compared instead (a per-sequence --n-states list depends on which runs are batched together). start: only shapes the
@@ -421,25 +373,14 @@ RESUMABLE_ARGS = {
     "start",
     "allow_cis_pro",
 }
-# A run directory written by the old replix.run_remd (other argument names) is refused here; rewrite its
-# run_settings.json with scripts/convert_run_settings.py to resume it.
 
 
 def write_settings(
-    run_dirs: Sequence[Path],
-    runs: Sequence[tuple[int, int]],
-    sequences: Sequence[str],
-    n_states: dict[str, int],
-    run_ladders: Sequence[np.ndarray],
-    a: argparse.Namespace,
-    com_r0: Sequence[float | None],
-    legacy_com_r0: Sequence[float | None],
+    batch: Batch, n_states: Sequence[int], com_r0: Sequence[float | None], a: argparse.Namespace
 ) -> None:
     """Write <run_dir>/run_settings.json (all arguments, the run's sequence, seed, rung count and ladder, COM restraint
-    radius ``com_r0[i]`` (None without one), the replix commit), or, if it exists, raise when a protocol setting or the
-    radius, rung count or ladder differs from it. Files from before the radius was recorded ran with --com-r0-nm if
-    given, else
-    ``legacy_com_r0[i]`` (build.legacy_com_restraint_r0, the default until 2026-10-29).
+    radius (None without one), the replix commit), or, if it exists, raise when a protocol setting or the radius, rung
+    count or ladder differs from it. ``n_states`` / ``com_r0``: per sequence.
     """
     try:
         commit = (
@@ -454,31 +395,24 @@ def write_settings(
     except Exception:
         commit = None
     args = json.loads(json.dumps(vars(a), default=str))
-    for d, (i, seed), lad in zip(run_dirs, runs, run_ladders, strict=False):
+    for d, (i, seed), lad in zip(batch.run_dirs, batch.runs, batch.ladders, strict=True):
         f = d / "run_settings.json"
         if f.exists():
-            old = json.loads(f.read_text())["args"]
+            saved = json.loads(f.read_text())
+            old = saved["args"]
             diff = {
-                k: (old[k], args.get(k))
-                for k in old  # arguments added to run_simulation later are not compared
-                if k not in RESUMABLE_ARGS and old[k] != args.get(k)
+                k: (old.get(k), args.get(k))
+                for k in sorted(set(old) | set(args))
+                if k not in RESUMABLE_ARGS and old.get(k) != args.get(k)
             }
             if diff:
                 raise ValueError(f"{d}: settings differ from run_settings.json (was, now): {diff}")
-            saved = json.loads(f.read_text())
-            if saved["n_states"] != n_states[sequences[i]] or not np.allclose(
-                saved["temperatures"], lad, rtol=0, atol=1e-6
-            ):
+            if saved["n_states"] != n_states[i] or not np.allclose(saved["temperatures"], lad, rtol=0, atol=1e-6):
                 raise ValueError(
                     f"{d}: ladder differs from the run's (was {saved['n_states']} rungs "
-                    f"{saved['temperatures']}, now {n_states[sequences[i]]} rungs {[float(t) for t in lad]})"
+                    f"{saved['temperatures']}, now {n_states[i]} rungs {[float(t) for t in lad]})"
                 )
-            if "com_r0_nm" in saved:
-                was = saved["com_r0_nm"]
-            elif old.get("com_restraint"):
-                was = old["com_r0_nm"] if old.get("com_r0_nm") is not None else legacy_com_r0[i]
-            else:
-                was = None
+            was = saved["com_r0_nm"]
             if (was is None) != (com_r0[i] is None) or (was is not None and abs(was - com_r0[i]) > 1e-9):
                 raise ValueError(f"{d}: COM restraint radius differs from the run's (was {was}, now {com_r0[i]} nm)")
             continue
@@ -487,9 +421,9 @@ def write_settings(
             json.dumps(
                 dict(
                     run_name=d.name,
-                    sequence=sequences[i],
+                    sequence=batch.sequences[i],
                     seed=seed,
-                    n_states=n_states[sequences[i]],
+                    n_states=n_states[i],
                     temperatures=[float(t) for t in lad],
                     com_r0_nm=com_r0[i],
                     replix_commit=commit,
@@ -500,157 +434,252 @@ def write_settings(
         )
 
 
-# ---------------------------------------------------------------------------------------------- anneal
-def anneal(
-    spec: BatchSpec,
-    tables: dict,
-    system_index: Sequence[int],
-    x0: Sequence[np.ndarray],
-    start_temp: float,
-    target_temps: ArrayLike,
-    keys: np.ndarray,
-    a: argparse.Namespace,
-    integrator: dict[str, Any],
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """--anneal: one trajectory per starting structure, all in one batch (streams as ``hot_trajectories``), heated
-    start_temp ->
-    ``--anneal-temp``, held, then cooled linearly to ``target_temps[k]`` (see the docstring), with the production
-    integrator (``integrator``: the builders' settings) and blow-up check. Returns (frames, velocities), unpadded.
+# ---------------------------------------------------------------------------------------------- the batch
+@dataclass(frozen=True)
+class Batch:
+    """The systems of one invocation and their runs. Per sequence: ``topologies``, ``positions`` (the structures
+    minimization starts from), ``params``, ``systems`` (their ``TableParts``); ``spec`` / ``tables``: the padded batch.
+    Per run (one per sequence and seed, sequence-major): ``runs`` (sequence index, seed), ``run_dirs``, ``ladders``
+    (K, ascending) and ``keys`` (root keys).
     """
-    steps_per_ps = int(round(1000.0 / a.timestep_fs))
-    update = max(1, int(round(a.anneal_update_ps * steps_per_ps)))
-    prop = rx.make_propagator(spec, **integrator)
-    n = {}
-    for seg in ("heat", "hold", "cool"):
-        steps = int(round(getattr(a, f"anneal_{seg}_ps") * steps_per_ps))
-        if steps % update:
-            raise ValueError(f"anneal {seg} segment is not a multiple of --anneal-update-ps")
-        n[seg] = steps // update
-    high, target = a.anneal_temp, np.asarray(target_temps, float)
-    heat = start_temp + np.arange(1, n["heat"] + 1) / n["heat"] * (high - start_temp)
-    cool = high + np.arange(1, n["cool"] + 1)[:, None] / n["cool"] * (target[None] - high)
-    temps = np.concatenate([np.repeat(np.r_[heat, np.full(n["hold"], high)][:, None], len(keys), 1), cool])
 
-    log(
-        f"anneal, {len(keys)} trajectories: {start_temp:.1f} -> {high:g} K over {a.anneal_heat_ps:g} ps, hold "
-        f"{a.anneal_hold_ps:g} ps, cool to each rung over {a.anneal_cool_ps:g} ps"
-    )
-    return hot_trajectories(
-        prop, tables, system_index, x0, start_temp, keys, temps, update, steps_per_ps, "anneal", MAX_VIOLATION
-    )
+    sequences: list[str]
+    topologies: list[Any]
+    positions: list[np.ndarray]
+    params: list[rx.SystemParams]
+    systems: list[rx.TableParts]
+    spec: rx.BatchSpec
+    tables: dict
+    runs: list[tuple[int, int]]
+    run_dirs: list[Path]
+    ladders: list[np.ndarray]
+    keys: list[jax.Array]
+
+    @property
+    def system_of_run(self) -> list[int]:
+        return [i for i, _ in self.runs]
 
 
-def hot_trajectories(
-    prop: Propagator,
-    tables: dict,
-    system_index: Sequence[int],
-    x0: Sequence[np.ndarray],
-    start_temp: float,
-    keys: np.ndarray,
-    temps: np.ndarray,
-    update: int,
-    steps_per_ps: int,
-    label: str,
-    max_violation: float | None = None,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
-    """Trajectory k (system ``system_index[k]`` of ``tables``) from ``x0[k]`` with the propagator ``prop``,
-    velocities drawn at ``start_temp`` from (SCRAMBLE, 0) off keys[k], then ``update`` steps per call at
-    ``temps[call, k]`` with noise from (SCRAMBLE, 1, call). With ``max_violation`` a trajectory ending a call with a
-    relative constraint violation above it raises ``SimulationBlowUpError``. Returns (frames, velocities), unpadded.
+def jittered_com_r0_factor(sequence: str, lo: float, hi: float, seed: int = 0) -> float:
+    """Per-sequence pseudorandom COM restraint factor (radius = factor x (Rg_A + Rg_B),
+    ``openmm_build.com_restraint_r0``), uniform on [lo, hi], from the COM_RADIUS stream of ``run_key(seed, sequence)``
+    (independent of the ladder and REMD streams, and shared by all seeds of the sequence).
     """
-    K = len(keys)
-    system_index = np.asarray(system_index, np.int32)
-    n_real = np.asarray(tables["dyn"]["n_real"])
-    x = rx.place_ghosts(jnp.asarray(rx.pad_positions(x0, prop.spec.n_atoms), prop.state_dtype), n_real[system_index])
-    v = prop.velocities(
-        tables,
-        jnp.stack([streams.derive_key(r, streams.SCRAMBLE, 0) for r in keys]),
-        np.full(K, start_temp),
-        system_index,
-    )
-    call_keys = lambda call: jnp.stack([streams.derive_key(r, streams.SCRAMBLE, 1, call) for r in keys])
-    check = max_violation is not None and prop.has_constraints
+    key = streams.derive_key(streams.run_key(seed, sequence), streams.COM_RADIUS)
+    return lo + (hi - lo) * float(jax.random.uniform(key, (), jnp.float32))
 
-    t_start = time.perf_counter()
-    for call, temp in enumerate(temps):
-        x, v, _, viol = prop.run(
-            tables,
-            x,
-            v,
-            jnp.broadcast_to(jnp.asarray(temp, prop.state_dtype), (K,)),
-            call_keys(call),
-            system_index,
-            update,
+
+def build_batch(a: argparse.Namespace) -> Batch:
+    """The sequences ``--seq-idx`` names as systems, tables, ladders and run directories (``run_settings.json``
+    written, or checked on a resume).
+    """
+    all_sequences = Path(a.seq_file).read_text().split()
+    for i in a.seq_idx:
+        if not 0 <= i < len(all_sequences):
+            raise ValueError(f"seq_idx {i} out of range for {len(all_sequences)} sequences in {a.seq_file}")
+    sequences = [all_sequences[i] for i in a.seq_idx]
+    if len(set(sequences)) < len(sequences):
+        raise ValueError(f"--seq-idx {a.seq_idx} names a sequence twice")
+    n_states = [a.n_states[k] if isinstance(a.n_states, list) else a.n_states for k in range(len(sequences))]
+    runs = [(i, s) for i in range(len(sequences)) for s in a.seeds]  # one run per (sequence, seed), sequence-major
+    run_dirs = [Path(a.out_root) / "data" / a.mode / f"{sequences[i]}_seed{s}" for i, s in runs]
+    log(f"{sequences}, seeds {a.seeds} -> {[d.name for d in run_dirs]}; devices {jax.devices()}")
+
+    com_factor = [
+        openmm_build.COM_R0_FACTOR
+        if a.com_r0_factor_jitter is None
+        else jittered_com_r0_factor(seq, *a.com_r0_factor_jitter)
+        for seq in sequences
+    ]
+    topologies, positions, params = [], [], []
+    for seq, factor in zip(sequences, com_factor, strict=True):
+        system, topology, x = rx.build_system(
+            Path(a.pdb_dir) / f"{seq}.pdb",
+            a.forcefield,
+            implicit_solvent_kappa=a.implicit_solvent_kappa,
+            constraints=a.constraints,
+            hydrogen_mass=a.hydrogen_mass,
+            chirality_restraint=a.chirality_restraint,
+            omega_restraint=a.omega_restraint,
+            com_restraint=a.com_restraint,
+            com_r0_nm=a.com_r0_nm,
+            com_k=a.com_k,
+            com_r0_factor=factor,
         )
-        if check:
-            viol = np.asarray(viol)
-            if np.any(viol > max_violation):
-                bad = np.flatnonzero(viol > max_violation)
-                raise rx.SimulationBlowUpError(
-                    f"{label}: trajectories {bad.tolist()} blew up at call {call} (T {temp[bad].round(1).tolist()} K; "
-                    f"constraint violation {viol[bad].tolist()} > {max_violation:g})"
-                )
-        if (call + 1) % 1000 == 0:
-            log(
-                f"  {label} {(call + 1) * update / steps_per_ps:.0f} ps, T = {temp.min():.1f}-{temp.max():.1f} K "
-                f"({time.perf_counter() - t_start:.0f} s)"
+        topologies.append(topology)
+        # after build_system's checks on the PDB itself; the minimizer starts from these positions
+        positions.append(backbone.production_start(topology, x) if a.start == "ppii" else x)
+        params.append(rx.SystemParams.from_openmm(system, topology))
+    systems = [rx.table_parts(p) for p in params]
+    spec = rx.make_spec(systems, a.dtype, a.pair_mode, a.bonded, a.constraint_kernel, atom_multiple=a.atom_multiple)
+    tables = rx.pair_tables(spec, rx.make_atom_tables(spec, systems))  # on the device, pair matrices formed once
+
+    if a.mode == "md":
+        ladder_of = [np.array([a.temperature]) for _ in sequences]
+    elif a.temp_jitter:
+        ladder_of = [
+            ladders.production_jitter_ladder(
+                seq, n, a.min_temp, a.jitter_min_temp_mode, a.jitter_min_temp_to, a.jitter_max_temp_lo, a.max_temp
             )
-    xf, vf = np.asarray(x), np.asarray(v)
-    n_atoms = [int(n_real[system_index[k]]) for k in range(K)]
-    frames = [xf[k, :n] for k, n in enumerate(n_atoms)]
-    for k, xk in enumerate(frames):
-        if not np.all(np.isfinite(xk)):
-            raise rx.SimulationNaNError(f"NaN in {label} trajectory {k}")
-    log(f"{label} done in {time.perf_counter() - t_start:.0f} s")
-    return frames, [vf[k, :n] for k, n in enumerate(n_atoms)]
+            for seq, n in zip(sequences, n_states, strict=True)
+        ]
+    else:
+        ladder_of = [rx.geometric_temps(a.min_temp, a.max_temp, n) for n in n_states]
+    com_r0 = [
+        None
+        if not a.com_restraint or len(list(t.chains())) != 2
+        else a.com_r0_nm
+        if a.com_r0_nm is not None
+        else openmm_build.com_restraint_r0(t, factor)
+        for t, factor in zip(topologies, com_factor, strict=True)
+    ]
+    batch = Batch(
+        sequences=sequences,
+        topologies=topologies,
+        positions=positions,
+        params=params,
+        systems=systems,
+        spec=spec,
+        tables=tables,
+        runs=runs,
+        run_dirs=run_dirs,
+        ladders=[ladder_of[i] for i, _ in runs],
+        keys=[rx.run_key(s, sequences[i]) for i, s in runs],  # a run's streams depend only on (seed, sequence)
+    )
+    write_settings(batch, n_states, com_r0, a)
+
+    hmr = "" if a.hydrogen_mass is None else f" (hydrogen mass {a.hydrogen_mass:g} Da)"
+    for seq, p, lad in zip(sequences, params, ladder_of, strict=True):
+        log(
+            f"{seq}: {p.n_atoms} atoms{hmr}, {len(p.constraints[0]) if p.constraints else 0} constraints, "
+            f"{len(a.seeds)} runs x {len(lad)} rungs at {', '.join(f'{t:.1f}' for t in lad)} K"
+        )
+    pad = f", padded to {spec.n_atoms} atoms" if spec.n_atoms > max(p.n_atoms for p in params) else ""
+    log(f"{len(runs)} runs, {sum(map(len, batch.ladders))} rungs{pad}; dtype {a.dtype}")
+    return batch
+
+
+def integrator_settings(a: argparse.Namespace) -> dict[str, Any]:
+    """The integrator keywords of ``make_md`` / ``make_remd``, shared by the anneal, the warmup and production."""
+    return dict(
+        timestep_fs=a.timestep_fs,
+        friction=a.friction,
+        hot_timestep_fs=None if a.hot_timestep_fs is None else tuple(a.hot_timestep_fs),
+        timestep_cutoff_k=None if a.timestep_cutoff_k is None else tuple(a.timestep_cutoff_k),
+        constraint_sweeps=a.constraint_sweeps or None,
+        constraint_tolerance=a.constraint_tolerance,
+    )
+
+
+# ---------------------------------------------------------------------------------------------- starting structures
+def separate_chains(batch: Batch, i: int, x: np.ndarray, when: str, a: argparse.Namespace) -> np.ndarray:
+    """With --min-chain-separation-nm, system i's chains in ``x`` moved apart (``openmm_build.separate_chains``)."""
+    if a.min_chain_separation_nm is None:
+        return x
+    x, shift = openmm_build.separate_chains(batch.topologies[i], x, a.min_chain_separation_nm)
+    if shift:
+        log(
+            f"{batch.sequences[i]}: chains moved {shift * 10:.1f} A apart {when} minimizing, to "
+            f"{a.min_chain_separation_nm * 10:g} A"
+        )
+    return x
+
+
+def minimize(batch: Batch, a: argparse.Namespace) -> list[np.ndarray]:
+    """Every system's structure minimized (float64, to openmmtools' 1 kJ/mol/nm; the batch padded as for the run, so
+    one compiled function serves every system), then checked as ``build_system`` checks the PDB (all-L, all-trans
+    omega). With --min-chain-separation-nm the chains are moved apart before minimizing, so the minimizer never
+    relaxes around an inter-chain clash or ring spear, and again after, in case it pulled them back together.
+    """
+    t = time.perf_counter()
+    spec = rx.make_spec(batch.systems, "float64", atom_multiple=a.atom_multiple)
+    tables = rx.pair_tables(spec, rx.make_atom_tables(spec, batch.systems))
+    x0 = [separate_chains(batch, i, x, "before", a) for i, x in enumerate(batch.positions)]
+    minimized = rx.minimize_with_constraints(rx.make_energy_and_force_fn(spec), tables, batch.params, x0)
+    for i, x in enumerate(minimized):
+        openmm_build.validate_native_geometry(batch.topologies[i], x, allow_cis_pro=a.allow_cis_pro)
+        minimized[i] = separate_chains(batch, i, x, "after", a)
+    log(f"{len(minimized)} systems minimized in {time.perf_counter() - t:.1f} s")
+    return minimized
 
 
 def anneal_starts(
-    built: Sequence[tuple[Any, Any, np.ndarray]],
-    spec: BatchSpec,
-    tables: dict,
-    system_of_run: Sequence[int],
-    run_ladders: Sequence[np.ndarray],
-    run_keys: Sequence[jax.Array],
-    run_dirs: Sequence[Path],
-    minimize: Callable[[int, np.ndarray], np.ndarray],
-    a: argparse.Namespace,
-    integrator: dict[str, Any],
-    start_temp: float | None = None,
-) -> tuple[tuple[list[np.ndarray], list[np.ndarray]], dict[int, np.ndarray]]:
-    """--anneal: replica r of run k starts from its sequence's minimized PDB structure, annealed (to rung r) on its own
-    trajectory (keys (SCRAMBLE, 3, r) off the run's key), from its last frame and velocities. Raises if a bond goes
-    through a ring after minimization or the anneal. The trajectories start at ``start_temp`` (default: the bottom rung
-    of run 0). Returns per run (structures, velocities), and the minimized structures (per system).
-    """
-    from .system import proline
+    batch: Batch, minimized: Sequence[np.ndarray], a: argparse.Namespace, integrator: dict[str, Any]
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """--anneal: per run (structures, velocities), one per rung. Replica r of run k starts from its sequence's
+    minimized structure annealed on its own trajectory (root key (ANNEAL, r) off the run's key): heated from the bottom
+    rung of run 0 to ``--anneal-temp``, held, then cooled linearly to rung r, all trajectories in one ``make_md``.
 
-    xmin, x0, traj_system, traj_keys = {}, [], [], []
-    for k, i in enumerate(system_of_run):
-        if i not in xmin:
-            t = time.perf_counter()
-            xmin[i] = minimize(i, built[i][2])
-            if spears := proline.ring_spears(built[i][1], xmin[i]):
-                raise RuntimeError(f"system {i}: rings speared after minimizing: {spears}")
-            log(f"system {i} minimized in {time.perf_counter() - t:.1f} s")
-        for r in range(len(run_ladders[k])):
-            x0.append(xmin[i])
-            traj_system.append(i)
-            traj_keys.append(np.asarray(streams.derive_key(run_keys[k], streams.SCRAMBLE, 3, r)))
-    start_temp = run_ladders[0][0] if start_temp is None else start_temp
-    frames, vels = anneal(
-        spec, tables, traj_system, x0, start_temp, np.concatenate(run_ladders), np.stack(traj_keys), a, integrator
+    Raises:
+        RuntimeError: a bond goes through a ring after minimization or the anneal.
+        ValueError: a segment is not a whole number of temperature updates.
+    """
+    for i, x in enumerate(minimized):
+        if spears := geometry.ring_spears(batch.topologies[i], x):
+            raise RuntimeError(f"{batch.sequences[i]}: rings speared after minimizing: {spears}")
+    x0, systems, keys = [], [], []
+    for (i, _), ladder, run_key in zip(batch.runs, batch.ladders, batch.keys, strict=True):
+        for r in range(len(ladder)):
+            x0.append(minimized[i])
+            systems.append(i)
+            keys.append(np.asarray(streams.derive_key(run_key, streams.ANNEAL, r)))
+    steps_per_ps = round(1000.0 / a.timestep_fs)
+    update = max(1, round(a.anneal_update_ps * steps_per_ps))
+    md = rx.make_md(batch.spec, n_steps=update, system_of_run=systems, **integrator)
+    state = md.init(batch.tables, x0, batch.ladders[0][0], np.stack(keys))
+    log(
+        f"anneal, {len(keys)} trajectories: {batch.ladders[0][0]:.1f} -> {a.anneal_temp:g} K over "
+        f"{a.anneal_heat_ps:g} ps, hold {a.anneal_hold_ps:g} ps, cool to each rung over {a.anneal_cool_ps:g} ps"
     )
-    starts, velocities, j = [], [], 0
-    for k, i in enumerate(system_of_run):
-        n = len(run_ladders[k])
-        starts.append(np.stack(frames[j : j + n]))
-        velocities.append(np.stack(vels[j : j + n]))
-        j += n
-        for r, x in enumerate(starts[-1]):
-            if spears := proline.ring_spears(built[i][1], x):
-                raise RuntimeError(f"{run_dirs[k].name} rung {r}: rings speared after the anneal: {spears}")
-    return (starts, velocities), xmin
+    for segment, final in (("heat", a.anneal_temp), ("hold", a.anneal_temp), ("cool", np.concatenate(batch.ladders))):
+        steps = round(getattr(a, f"anneal_{segment}_ps") * steps_per_ps)
+        if steps % update:
+            raise ValueError(f"anneal {segment} segment is not a multiple of --anneal-update-ps")
+        t = time.perf_counter()
+        state, records = md.anneal(batch.tables, state, final, steps, update)
+        log(f"  {segment} done in {time.perf_counter() - t:.0f} s; NaN retries {len(records['nan_events'])}")
+    x, v = np.asarray(state.positions), np.asarray(state.velocities)
+    starts, velocities, first = [], [], 0
+    for (i, _), ladder, d in zip(batch.runs, batch.ladders, batch.run_dirs, strict=True):
+        rows, n_real = slice(first, first + len(ladder)), batch.params[i].n_atoms
+        starts.append(x[rows, :n_real])
+        velocities.append(v[rows, :n_real])
+        first += len(ladder)
+        for r, xr in enumerate(starts[-1]):
+            if spears := geometry.ring_spears(batch.topologies[i], xr):
+                raise RuntimeError(f"{d.name} rung {r}: rings speared after the anneal: {spears}")
+    return starts, velocities
+
+
+def write_models(path: Path, topology: Any, xs: np.ndarray) -> None:
+    """``xs`` (n_models, n_atoms, 3) nm as the models of one PDB file."""
+    from openmm import app, unit
+
+    with open(path, "w") as f:
+        app.PDBFile.writeHeader(topology, f)
+        for r, x in enumerate(xs):
+            app.PDBFile.writeModel(topology, x * unit.nanometer, f, modelIndex=r + 1)
+        app.PDBFile.writeFooter(topology, f)
+
+
+def starting_structures(
+    batch: Batch, a: argparse.Namespace, integrator: dict[str, Any]
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Per run (structures, velocities), one per rung: the sequence's minimized structure at rest (``start.pdb``), or
+    with --anneal each rung's annealed structure and velocities (``anneal_snapshot.pdb``).
+    """
+    minimized = minimize(batch, a)
+    for (i, _), d in zip(batch.runs, batch.run_dirs, strict=True):
+        write_models(d / "start.pdb", batch.topologies[i], minimized[i][None])
+    if not a.anneal:
+        starts = [
+            np.repeat(minimized[i][None], len(lad), 0) for (i, _), lad in zip(batch.runs, batch.ladders, strict=True)
+        ]
+        return starts, [np.zeros_like(x) for x in starts]
+    starts, velocities = anneal_starts(batch, minimized, a, integrator)
+    for (i, _), d, xs in zip(batch.runs, batch.run_dirs, starts, strict=True):
+        write_models(d / "anneal_snapshot.pdb", batch.topologies[i], xs)
+    return starts, velocities
 
 
 # ---------------------------------------------------------------------------------------------- storage
@@ -685,22 +714,19 @@ def save_checkpoint(
     rungs: ArrayLike,
     sl: slice,
     n_real: int,
-    betas: np.ndarray,
     stats: dict,
 ) -> None:
     """One run's sampler state (its replicas ``sl`` of ``state``, ``n_real`` atoms); the previous checkpoint is kept as
     checkpoint_prev.npz, so a job killed between the runs' checkpoint writes can still resume every run from a common
-    iteration. ``rungs``: the rung each replica of ``state`` holds. energy_matrix: the reduced potentials
-    u[replica, rung] = beta_rung U_replica.
+    iteration. ``rungs``: the rung each replica of ``state`` holds.
     """
-    U = np.asarray(state.potential, float)[sl]
     data = dict(
         iteration=int(state.iteration),
         deo_odd_offset=bool(getattr(state, "odd", False)),  # MDState: no swaps
         positions=np.asarray(state.positions)[sl, :n_real],
         velocities=np.asarray(state.velocities)[sl, :n_real],
         replica_states=np.asarray(rungs)[sl].astype(np.int64),
-        energy_matrix=betas[None, :] * U[:, None],
+        potential=np.asarray(state.potential, float)[sl],
         run_key=np.asarray(state.keys)[0],
         accepted_total=stats["accepted"],
         proposed_total=stats["proposed"],
@@ -756,28 +782,25 @@ def write_chunks(
     run_dirs: Sequence[Path],
     slices: Sequence[slice],
     atom_counts: Sequence[int],
-    betas: Sequence[np.ndarray],
     records: dict[str, Any],
     last_iteration: int,
     stats: Sequence[dict[str, np.ndarray]],
     start: tuple[MDState | REMDState, np.ndarray] | None = None,
     frame_states: int | None = None,
-    frame_velocities: bool = True,
 ) -> None:
     """Each run's part of ``records`` (``make_remd``'s, of the iterations ending at ``last_iteration``) as a chunk
-    file, the frames demultiplexed by state. ``start``: the state before the first iteration, written as iteration 0
-    (the first chunk of a run), with the rung each replica holds: (state, rungs). ``frame_states``: keep the frames of
-    the coldest that many states only (None: all);
-    ``frame_velocities``: store the frames' velocities too.
+    file, the frames (positions, and velocities if recorded) demultiplexed by state. ``start``: the state before the
+    first iteration, written as iteration 0 (the first chunk of a run), with the rung each replica holds: (state,
+    rungs). ``frame_states``: keep the frames of the coldest that many states only (None: all).
     """
     f32 = lambda a: np.asarray(a).astype(np.float32)
     start, start_rungs = start if start is not None else (None, None)
     for k, d in enumerate(run_dirs):
-        sl, nr, b = slices[k], atom_counts[k], betas[k]
+        sl, nr = slices[k], atom_counts[k]
         states, U = records["states"][:, sl].astype(np.int64), np.asarray(records["potential"], float)[:, sl]
         accepted, proposed = (np.asarray(records[key][k], np.int8) for key in ("accepted", "proposed"))
         frame_its = np.asarray(records["frame_iterations"], np.int64)
-        frames = {key: records[key][:, sl, :nr] for key in ("positions", "velocities")}
+        frames = {key: records[key][:, sl, :nr] for key in ("positions", "velocities") if key in records}
         if start is not None:
             states = np.concatenate([np.asarray(start_rungs)[sl][None].astype(np.int64), states])
             U = np.concatenate([np.asarray(start.potential, float)[sl][None], U])
@@ -793,14 +816,11 @@ def write_chunks(
             d / "chunks" / f"chunk_{first:09d}.npz",
             iterations=np.arange(first, last_iteration + 1),
             states=states.astype(np.int16),
-            # through the reduced potential of the lowest rung, as the checkpoint stores it (the files of earlier
-            # runs hold exactly this)
-            potential=(b[0] * U) / b[0],
+            potential=U,
             accepted=accepted,
             proposed=proposed,
             frame_iterations=frame_its,
-            positions=take(frames["positions"]),
-            **(dict(velocities=take(frames["velocities"])) if frame_velocities else {}),
+            **{key: take(frame) for key, frame in frames.items()},
             nan_iterations=nan[:, 0],
             nan_states=nan[:, 1].astype(np.int16),
             nan_attempts=nan[:, 2].astype(np.int8),
@@ -811,74 +831,60 @@ def write_chunks(
 
 
 # ---------------------------------------------------------------------------------------------- the two modes
-def simulation(
-    spec: BatchSpec,
-    tables: dict,
-    system_of_run: Sequence[int],
-    run_ladders: Sequence[np.ndarray],
-    a: argparse.Namespace,
-    integrator: dict[str, Any],
-) -> tuple[MD | REMD, list[slice]]:
+def simulation(batch: Batch, a: argparse.Namespace, integrator: dict[str, Any]) -> tuple[MD | REMD, list[slice]]:
     """The sampler of the runs (``replix.make_md`` / ``make_remd``, a chunk of ``--frames-per-chunk`` frames per
     ``run``) and each run's replicas on the flat replica axis.
     """
     settings = dict(
         n_steps=a.swaps_per_chunk * a.steps_per_swap,
-        system_of_run=system_of_run,
-        n_restart_attempts=N_RESTART_ATTEMPTS,
-        max_constraint_violation=MAX_VIOLATION,
+        system_of_run=batch.system_of_run,
+        record_velocities=a.frame_velocities,
         **integrator,
     )
     if a.mode == "md":
-        return rx.make_md(spec, steps_per_frame=a.steps_per_swap, **settings), [
-            slice(k, k + 1) for k in range(len(system_of_run))
-        ]
+        md = rx.make_md(batch.spec, steps_per_frame=a.steps_per_swap, **settings)
+        return md, [slice(k, k + 1) for k in range(len(batch.runs))]
     remd = rx.make_remd(
-        spec,
-        [len(lad) for lad in run_ladders],
+        batch.spec,
+        [len(lad) for lad in batch.ladders],
         steps_per_swap=a.steps_per_swap,
         steps_per_frame=a.steps_per_swap * a.swaps_per_frame,
         rescale_velocities_on_swap=a.rescale,
         **settings,
     )
-    return remd, remd.layout_for(tables)[0].slices
+    return remd, remd.layout_for(batch.tables).slices
 
 
-def md_records(records: dict[str, Any], it0: int, it1: int) -> dict[str, Any]:
-    """``make_md``'s records of iterations it0 + 1 .. it1 (a frame each) in ``make_remd``'s form, for the chunk
-    files: every replica in rung 0, no swaps.
+def md_records(records: dict[str, Any]) -> dict[str, Any]:
+    """``make_md``'s records (a frame per iteration) in ``make_remd``'s form, for the chunk files: every replica in
+    rung 0, no swaps.
     """
-    n, R = it1 - it0, records["potential"].shape[1]
+    n, R = records["potential"].shape
     return dict(
         records,
         states=np.zeros((n, R), np.int16),
         accepted=[np.zeros((n, 0), np.int8)] * R,
         proposed=[np.zeros((n, 0), np.int8)] * R,
-        frame_iterations=np.arange(it0 + 1, it1 + 1),
     )
 
 
 def run_stage(
     sim: MD | REMD,
-    tables: dict,
+    batch: Batch,
     slices: Sequence[slice],
-    atom_counts: Sequence[int],
-    run_ladders: Sequence[np.ndarray],
-    run_dirs: Sequence[Path],
-    run_keys: Sequence[jax.Array],
     n_swaps: int,
     warmup_swaps: int,
-    n_atoms: int,
     a: argparse.Namespace,
-    make_starts: Callable[[], list[np.ndarray] | tuple[list[np.ndarray], list[np.ndarray]]],
+    make_starts: Callable[[], tuple[list[np.ndarray], list[np.ndarray]]],
 ) -> None:
-    """Run the runs of ``run_dirs`` to ``n_swaps`` iterations with ``sim`` (``simulation``), resuming from their
-    checkpoints if any; on a fresh start from ``make_starts()`` (per run, one structure per rung; or (structures,
-    velocities), else velocities 0), then the warmup. Iteration 0 is the state after the warmup, with its potentials
-    from an energy call of their own.
+    """Run the runs of ``batch`` to ``n_swaps`` iterations with ``sim`` (``simulation``), resuming from their
+    checkpoints if any; on a fresh start from ``make_starts()`` (per run (structures, velocities), one per rung), then
+    ``warmup_swaps`` warmup iterations. Iteration 0 is the state after the warmup, with its potentials from an energy
+    call of their own.
     """
-    betas = [1.0 / (KB * np.asarray(lad, float)) for lad in run_ladders]
-    keys = np.stack([np.asarray(k) for k in run_keys])
+    tables, run_dirs, run_ladders = batch.tables, batch.run_dirs, batch.ladders
+    atom_counts = [batch.params[i].n_atoms for i in batch.system_of_run]
+    keys = np.stack([np.asarray(k) for k in batch.keys])
     md = a.mode == "md"  # make_md: per run one structure (n_atoms, 3) and one temperature; no swaps, no rungs
     one = (lambda xs: [np.asarray(x)[0] for x in xs]) if md else (lambda xs: xs)
     rungs_of = (lambda state: np.zeros(len(run_dirs), np.int64)) if md else (lambda state: sim.rungs(state)[1])
@@ -902,18 +908,18 @@ def run_stage(
             (d / "chunks").mkdir(parents=True, exist_ok=True)
             drop_chunks_after(d, -1)
             np.savetxt(d / "temperatures.txt", lad)
-        starts = make_starts()
-        starts, velocities = starts if isinstance(starts, tuple) else (starts, [np.zeros_like(x) for x in starts])
+        starts, velocities = make_starts()
         state = sim.init(tables, one(starts), one(run_ladders), keys, velocities=one(velocities))
-        t = time.perf_counter()
-        state, warm = sim.warmup(tables, state, warmup_swaps * a.steps_per_swap)
-        log(
-            f"warmup: {warmup_swaps} iterations ({a.warmup_ns} ns) in {time.perf_counter() - t:.0f} s; "
-            f"NaN retries {nan_summary(warm['nan_events'], run_ladders)}"
-        )
+        if warmup_swaps:
+            t = time.perf_counter()
+            state, warm = sim.run(tables, state, warmup_swaps * a.steps_per_swap, warmup=True)
+            log(
+                f"warmup: {warmup_swaps} iterations ({a.warmup_ns} ns) in {time.perf_counter() - t:.0f} s; "
+                f"NaN retries {nan_summary(warm['nan_events'], run_ladders)}"
+            )
         U = sim.energies(tables, state)
         if not bool(jnp.all(jnp.isfinite(U))):
-            raise rx.SimulationNaNError(f"NaN encountered in the energies after the warmup: {np.asarray(U)}")
+            raise rx.SimulationNaNError(f"NaN encountered in the energies of the starting state: {np.asarray(U)}")
         state = state._replace(potential=U)
         start = (state, rungs_of(state))
         stats = [new_stats(len(lad)) for lad in run_ladders]
@@ -935,9 +941,7 @@ def run_stage(
             velocities=one([c["velocities"] for c in ckpts]),
         )
         state = state._replace(
-            potential=jnp.asarray(
-                np.concatenate([c["energy_matrix"][:, 0] / b[0] for c, b in zip(ckpts, betas, strict=False)])
-            ),
+            potential=jnp.asarray(np.concatenate([c["potential"] for c in ckpts])),
             iteration=it,
             **({} if md else dict(odd=jnp.bool_(bool(ckpts[0]["deo_odd_offset"])))),
         )
@@ -954,16 +958,12 @@ def run_stage(
         t_sim = time.perf_counter() - t
         it1 = int(state.iteration)
         if md:
-            records = md_records(records, it0, it1)
-        write_chunks(
-            run_dirs, slices, atom_counts, betas, records, it1, stats, start, a.frame_states, a.frame_velocities
-        )
+            records = md_records(records)
+        write_chunks(run_dirs, slices, atom_counts, records, it1, stats, start, a.frame_states)
         start = None
         rungs = rungs_of(state)
         for k, d in enumerate(run_dirs):
-            save_checkpoint(
-                d, state._replace(keys=keys[k : k + 1]), rungs, slices[k], atom_counts[k], betas[k], stats[k]
-            )
+            save_checkpoint(d, state._replace(keys=keys[k : k + 1]), rungs, slices[k], atom_counts[k], stats[k])
         dt = time.perf_counter() - t
         append_progress(
             run_dirs,
@@ -980,14 +980,14 @@ def run_stage(
                 ns_per_day_replica=f"{(it1 - it0) * ns_per_iteration / dt * 86400:.1f}",
                 batch_runs=len(run_dirs),
                 batch_replicas=n_replicas,
-                batch_atoms=n_atoms,
+                batch_atoms=batch.spec.n_atoms,
             ),
         )
         rates = " | ".join(" ".join(f"{r:.2f}" for r in s["accepted"] / np.maximum(s["proposed"], 1)) for s in stats)
         log(
             f"iteration {it1}/{n_swaps} ({it1 * ns_per_iteration:.1f} ns): "
             f"{(it1 - it0) * ns_per_iteration / dt * 86400:.0f} ns/day per replica; "
-            + ("" if a.mode == "md" else f"swap rates {rates}; ")
+            + ("" if md else f"swap rates {rates}; ")
             + f"NaN retries {nan_summary(records['nan_events'], run_ladders)}"
         )
 
@@ -995,107 +995,10 @@ def run_stage(
 # ---------------------------------------------------------------------------------------------- main
 def main(argv: Sequence[str] | None = None) -> None:
     a = parse_args(argv)
-    all_sequences = Path(a.seq_file).read_text().split()
-    for i in a.seq_idx:
-        if not 0 <= i < len(all_sequences):
-            raise ValueError(f"seq_idx {i} out of range for {len(all_sequences)} sequences in {a.seq_file}")
-    sequences = [all_sequences[i] for i in a.seq_idx]
-    if len(set(sequences)) < len(sequences):
-        raise ValueError(f"--seq-idx {a.seq_idx} names a sequence twice")
-    n_states = {seq: a.n_states[k] if isinstance(a.n_states, list) else a.n_states for k, seq in enumerate(sequences)}
-    # one run per (sequence, seed), sequence-major
-    runs = [(i, s) for i in range(len(sequences)) for s in a.seeds]
-    run_dirs = [
-        Path(a.out_root) / "data" / a.mode / run_name(sequences[i], a, n_states[sequences[i]], s) for i, s in runs
-    ]
-    log(f"{sequences}, seeds {a.seeds} -> {[d.name for d in run_dirs]}; devices {jax.devices()}")
-
-    com_factor = {
-        seq: build.COM_R0_FACTOR
-        if a.com_r0_factor_jitter is None
-        else rx.jittered_com_r0_factor(seq, *a.com_r0_factor_jitter)
-        for seq in sequences
-    }
-    built = []
-    for seq in sequences:
-        pdb_path = Path(a.pdb_dir) / f"{seq}.pdb"
-        built.append(
-            rx.build_system(
-                pdb_path,
-                a.forcefield,
-                a.implicit_solvent_kappa,
-                constraints=a.constraints,
-                hydrogen_mass=a.hydrogen_mass,
-                chirality_restraint=a.chirality_restraint,
-                omega_restraint=a.omega_restraint,
-                com_restraint=a.com_restraint,
-                com_r0_nm=a.com_r0_nm,
-                com_k=a.com_k,
-                com_r0_factor=com_factor[seq],
-            )
-        )
-    if a.start == "ppii":  # after build_system's checks on the PDB itself; the minimizer starts from these positions
-        from replix.system import backbone
-
-        built = [(s, t, backbone.production_start(t, x)) for s, t, x in built]
-    params = [rx.SystemParams.from_openmm(s, t) for s, t, _ in built]
-    parts = [rx.table_parts(p) for p in params]
-    spec = rx.make_spec(parts, a.dtype, a.pair_mode, a.bonded, a.constraint_kernel, atom_multiple=a.atom_multiple)
-    tables = rx.pair_tables(spec, rx.make_atom_tables(spec, parts))  # on the device, pair matrices formed once
-    if a.mode == "md":
-        ladders = {seq: np.array([a.temperature]) for seq in sequences}
-    elif a.temp_jitter:
-        ladders = {
-            seq: rx.production_jitter_ladder(
-                seq,
-                n_states[seq],
-                a.min_temp,
-                a.jitter_min_temp_mode,
-                a.jitter_min_temp_to,
-                a.jitter_max_temp_lo,
-                a.max_temp,
-            )
-            for seq in sequences
-        }
-    else:
-        ladders = {seq: rx.geometric_temps(a.min_temp, a.max_temp, n_states[seq]) for seq in sequences}
-    run_ladders = [ladders[sequences[i]] for i, _ in runs]
-    tops = [b[1] for b in built]
-    com_r0 = [
-        None
-        if not a.com_restraint or len(list(t.chains())) != 2
-        else a.com_r0_nm
-        if a.com_r0_nm is not None
-        else build.com_restraint_r0(t, com_factor[sequences[i]])
-        for i, t in enumerate(tops)
-    ]
-    legacy_com_r0 = [build.legacy_com_restraint_r0(t) if len(list(t.chains())) == 2 else None for t in tops]
-    write_settings(run_dirs, runs, sequences, n_states, run_ladders, a, com_r0, legacy_com_r0)
-    system_of_run = [i for i, _ in runs]
-    # the integrator's settings, shared by every builder call (anneal, warmup, production)
-    integrator = dict(
-        timestep_fs=a.timestep_fs,
-        friction=FRICTION if a.friction is None else a.friction,
-        hot_timestep_fs=None if a.hot_timestep_fs is None else tuple(a.hot_timestep_fs),
-        timestep_cutoff_k=None if a.timestep_cutoff_k is None else tuple(a.timestep_cutoff_k),
-        constraint_sweeps=a.constraint_sweeps or None,
-        constraint_tolerance=a.constraint_tolerance,
-    )
+    batch = build_batch(a)
+    integrator = integrator_settings(a)
     n_swaps = whole_iterations(a.time_ns, a, "--time-ns")
-    warmup_swaps = max(1, whole_iterations(a.warmup_ns, a, "--warmup-ns"))
-    run_keys = [rx.run_key(s, sequences[i]) for i, s in runs]  # a run's streams depend only on (seed, sequence)
-    K = len(runs)
-    hmr = "" if a.hydrogen_mass is None else f" (hydrogen mass {a.hydrogen_mass:g} Da)"
-    for seq, p in zip(sequences, params, strict=False):
-        log(
-            f"{seq}: {p.n_atoms} atoms{hmr}, {len(p.constraints[0]) if p.constraints else 0} constraints, "
-            f"{len(a.seeds)} runs x {len(ladders[seq])} rungs at {', '.join(f'{t:.1f}' for t in ladders[seq])} K"
-        )
-    pad = (
-        f", padded to {spec.n_atoms} atoms"
-        if spec.n_atoms > max(p.n_atoms for p in params) or len(sequences) > 1
-        else ""
-    )
+    warmup_swaps = whole_iterations(a.warmup_ns, a, "--warmup-ns")
     step = f"{a.timestep_fs} fs" + (
         ""
         if a.hot_timestep_fs is None
@@ -1104,91 +1007,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         + ")"
     )
     log(
-        f"{K} runs, {sum(map(len, run_ladders))} rungs{pad}; dtype {a.dtype}, {step}, swaps every "
-        f"{a.steps_per_swap} steps, {n_swaps} iterations ({a.time_ns} ns), "
-        f"frames every {a.swaps_per_frame} iterations"
+        f"{step}, swaps every {a.steps_per_swap} steps, {n_swaps} iterations ({a.time_ns} ns), "
+        f"frames every {a.swaps_per_frame} iterations, chunks of {a.swaps_per_chunk} iterations"
     )
-
-    # openmmtools' sampler.minimize tolerance, kJ/mol/nm
-    tol = 1.0
-    eg64 = functools.cache(lambda i: jax.jit(rx.make_energy(parts[i], "float64")))
-
-    def separate(i: int, x: np.ndarray, when: str) -> np.ndarray:
-        """With --min-chain-separation-nm, system i's chains in x moved apart (build.separate_chains)."""
-        if a.min_chain_separation_nm is None:
-            return x
-        x, shift = build.separate_chains(built[i][1], x, a.min_chain_separation_nm)
-        if shift:
-            log(
-                f"system {i}: chains moved {shift * 10:.1f} A apart {when} minimizing, to "
-                f"{a.min_chain_separation_nm * 10:g} A"
-            )
-        return x
-
-    def minimize(i: int, x0: np.ndarray) -> np.ndarray:
-        """System i's structure x0 minimized, then checked as build_system checks the PDB (all-L, all-trans omega). With
-        --min-chain-separation-nm its chains are moved apart (build.separate_chains) before minimizing, so the
-        minimizer never relaxes around an inter-chain clash or ring spear, and again after, in case it pulled them
-        back together.
-        """
-        x0 = separate(i, x0, "before")
-        eg64_i, masses, constraints = eg64(i), params[i].masses, params[i].constraints
-        if constraints is not None:
-            inv_mass = np.where(masses > 0, 1.0 / np.where(masses > 0, masses, 1.0), 0.0)
-            x = rx.minimize_with_constraints(x0, eg64_i, *constraints, inv_mass, tolerance=tol)
-        else:
-            fe64 = lambda x: (lambda e, g: (-np.asarray(g), float(e)))(*eg64_i(jnp.asarray(x)))
-            x = rx.minimize_energy(x0, fe64, tolerance=tol)
-        build.validate_native_geometry(built[i][1], x, allow_cis_pro=a.allow_cis_pro)
-        return separate(i, x, "after")
-
-    def write_models(path: Path, topology: Any, xs: np.ndarray) -> None:
-        from openmm import app, unit
-
-        with open(path, "w") as f:
-            app.PDBFile.writeHeader(topology, f)
-            for r, x in enumerate(xs):
-                app.PDBFile.writeModel(topology, x * unit.nanometer, f, modelIndex=r + 1)
-            app.PDBFile.writeFooter(topology, f)
-
-    def initial_starts(
-        dirs: Sequence[Path], lads: Sequence[np.ndarray], keys: Sequence[jax.Array]
-    ) -> list[np.ndarray] | tuple[list[np.ndarray], list[np.ndarray]]:
-        """Starting structures of the runs (ladders ``lads``, root keys ``keys``, files to ``dirs``): minimized, and
-        with --anneal annealed (structures and velocities).
-        """
-        if a.anneal:
-            (starts, vels), xmin = anneal_starts(
-                built, spec, tables, system_of_run, lads, keys, dirs, minimize, a, integrator, run_ladders[0][0]
-            )
-            for d, xs, (i, _) in zip(dirs, starts, runs, strict=False):
-                write_models(d / "start.pdb", built[i][1], xmin[i][None])
-                write_models(d / "anneal_snapshot.pdb", built[i][1], xs)
-            return starts, vels
-        xmin = []
-        for i, seq in enumerate(sequences):
-            t = time.perf_counter()
-            xmin.append(minimize(i, built[i][2]))
-            log(f"{seq} minimized in {time.perf_counter() - t:.1f} s")
-        for d, (i, _) in zip(dirs, runs, strict=False):
-            write_models(d / "start.pdb", built[i][1], xmin[i][None])
-        return [np.repeat(xmin[i][None], len(lad), 0) for (i, _), lad in zip(runs, lads, strict=False)]
-
-    sim, slices = simulation(spec, tables, system_of_run, run_ladders, a, integrator)
-    run_stage(
-        sim,
-        tables,
-        slices,
-        [params[i].n_atoms for i in system_of_run],
-        run_ladders,
-        run_dirs,
-        run_keys,
-        n_swaps,
-        warmup_swaps,
-        spec.n_atoms,
-        a,
-        lambda: initial_starts(run_dirs, run_ladders, run_keys),
-    )
+    sim, slices = simulation(batch, a, integrator)
+    run_stage(sim, batch, slices, n_swaps, warmup_swaps, a, lambda: starting_structures(batch, a, integrator))
     log("done")
 
 

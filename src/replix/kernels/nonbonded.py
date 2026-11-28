@@ -41,7 +41,8 @@ import jax.numpy as jnp
 import numpy as np
 from jax.typing import DTypeLike
 
-from .util import PRECISIONS, as_float, pad_rows
+from ..constants import PRECISIONS
+from .util import as_float, pad_rows
 
 if TYPE_CHECKING:
     from .energy import EnergySpec
@@ -361,8 +362,7 @@ def pairs_unique(
 # and pass only per-atom vectors between them.
 #
 # The function is written for one conformation and batched by ``jax.custom_batching.custom_vmap``: under ``vmap`` over
-# replicas (tables unbatched) one grid covers the whole batch, ``G`` replicas of a system per program (their table
-# strip then comes from L1 after the first; on an L40S this did not pay, G = 1 is fastest); any other batching (tables
+# replicas (tables unbatched) one grid covers the whole batch, one replica per program; any other batching (tables
 # batched too) falls back to one replica per program through Pallas' own batching rule.
 #
 # Passes 2 and 3 are symmetric in (i, j) and visit each pair once (row tiles against the column chunks from their
@@ -376,9 +376,8 @@ def pairs_unique(
 # 16x16 dimer boxes skip 45% of the tile pairs, bounding spheres 40%, the exact minimum distance 49.5%). The passes
 # loop over their row tile's list only, and pass 2 and 3 write column partials only for listed chunks; a small kernel
 # per column chunk then sums the partials of the row tiles that listed it, in ascending row tile order (passes 2 and
-# 3's column sums, deterministic). Exact: with every tile pair listed (``LIST_ALL``) the result is bitwise the same.
+# 3's column sums, deterministic). Exact: listing every tile pair gives bitwise the same result.
 BI, BJ = 16, 16  # row tile, column chunk (BI a multiple of BJ)
-G = 1  # replicas per program (same system)
 NUM_WARPS = 2
 NUM_STAGES = 1
 # Per-pair reciprocals, logs and exps through the hardware approximations (rcp.approx, lg2.approx, ex2.approx: a few
@@ -389,7 +388,6 @@ SKIP = True  # skip tile pairs beyond the cutoff through near-chunk lists
 SKIP_MIN_ATOMS = 256  # only for batches padded to at least this many atoms: smaller molecules rarely have a tile pair
 # beyond 2 nm, and the in-kernel test cost the 120-atom 8-mer ~2% (16x16 dimer, 552 atoms: pair kernels 765 -> 538 us)
 SKIP_MARGIN = 1e-3  # nm added to the cutoff in the tile test, against float32 rounding of the box distances
-LIST_ALL = False  # testing: list every tile pair (the list path skipping nothing)
 PAD_SPACING = 7.0  # nm between the extra padding atoms (beyond the batch's ghosts), all far from everything
 
 PAIR_KEYS = ("a12", "b6", "qq_rf", "qq_all", "pq")
@@ -489,7 +487,7 @@ def make_pairs_pallas(
 ) -> Callable[[dict[str, jax.Array], jax.Array], tuple[jax.Array, jax.Array]]:
     """``pairs(kt, pos) -> (energy, gradient (n_atoms, 3) float32)`` for one conformation, ``kt`` from
     ``kernel_tables``; ``spec`` an ``energy.EnergySpec`` (cutoffs, GB constants, neck). Under ``vmap`` over
-    ``pos`` alone it runs ``G`` replicas per program.
+    ``pos`` alone one grid covers the whole batch.
     """
     from jax.experimental import pallas as pl
     from jax.experimental.pallas import triton as plt
@@ -724,7 +722,7 @@ def make_pairs_pallas(
         skip = skips(spec, npad)  # the near-chunk lists are built and passed only then
         if skip:
             near = near_tiles(tile_boxes(x, kt["real"], BI), tile_boxes(x, kt["real"], BJ), skip_cut)
-            lst = tile_lists(near | LIST_ALL)
+            lst = tile_lists(near)
         whole = lambda a: pl.BlockSpec((group,) + a.shape[1:], lambda b, i: (b,) + (0,) * (a.ndim - 1))
         with_list = lambda l, b: ([lst[l], lst[b]], [whole(lst[l]), whole(lst[b])]) if skip else ([], [])
         kernel = lambda f: functools.partial(f, skip)
@@ -832,12 +830,9 @@ def make_pairs_pallas(
             out = jax.vmap(lambda k, p: (lambda e, g: (e[0], g[0]))(*run(k, to_soa(k, p)[None], 1)))(kt_b, pos_b)
             n = pos.shape[-2]
             return (out[0], jnp.swapaxes(out[1][:, :, :n], 1, 2)), (True, True)
-        B, n = pos.shape[0], pos.shape[1]
-        group = min(G, B)
-        Bp = -(-B // group) * group
-        x = to_soa(kt, jnp.concatenate([pos, jnp.broadcast_to(pos[:1], (Bp - B,) + pos.shape[1:])]))
-        e, g = run(kt, x, group)
-        return (e[:B], jnp.swapaxes(g[:B, :, :n], 1, 2)), (True, True)
+        n = pos.shape[1]
+        e, g = run(kt, to_soa(kt, pos), 1)
+        return (e, jnp.swapaxes(g[:, :, :n], 1, 2)), (True, True)
 
     return pairs_pallas
 

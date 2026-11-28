@@ -1,4 +1,4 @@
-"""Systems as tables for the builders (``make_energy_fn``, ``make_force_fn``, ``make_md``, ``make_remd``).
+"""Systems as tables for the builders (``make_energy_and_force_fn``, ``make_md``, ``make_remd``, ...).
 
     systems = [table_parts(p) for p in params]                    # SystemParams -> TableParts, once
     spec = make_spec(systems, "mixed")
@@ -37,14 +37,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
+from ..constants import GHOST_DISTANCE, GHOST_SPACING, KB, PRECISIONS
 from ..kernels.bonded import _slot_lists, bonded_slots, bonded_tables
 from ..kernels.constraints import constraint_tables
 from ..kernels.energy import (
     SPEC_KEYS,
     EnergySpec,
     atom_to_pair_tables,
+    check_x64,
     energy_parts,
     energy_sizes,
     energy_spec,
@@ -54,21 +57,16 @@ from ..kernels.energy import (
 from .params import SystemParams
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any
+
     from jax.typing import ArrayLike
     from numpy.typing import DTypeLike
 
 
-# kJ/(mol K): openmm.unit.MOLAR_GAS_CONSTANT_R
-KB = 8.31446261815324e-3
-# dtype -> (noise, state) of the integrator. "mixed" = OpenMM CUDA Precision=mixed: positions, velocities, integration
-# and constraints in float64, Gaussian noise drawn in float32 (the force terms' own split is ``util.PRECISIONS``).
-PRECISIONS = {"float32": ("float32", "float32"), "mixed": ("float32", "float64"), "float64": ("float64", "float64")}
 # Pad batches to a multiple of this many atoms: on an L40S (mixed, HBonds, 168-216 replicas) 175 -> 176, 225 -> 228 and
 # 325 -> 328 atoms ran 1.22x, 1.36x and 1.32x faster than unpadded; larger multiples (8, 16, 32) were slower than 4.
 ATOM_MULTIPLE = 4
-# Ghost (padding) atoms: massless, so never moved, and placed (dynamics.place_ghosts) on a line far from the molecule
-# (nonbonded.GHOST_OFFSET_RADIUS: they then contribute exactly zero energy and force).
-GHOST_DISTANCE, GHOST_SPACING = 100.0, 1.0  # nm
 
 
 @dataclass(frozen=True)
@@ -152,7 +150,8 @@ def table_parts(params: SystemParams) -> TableParts:
 
 def chain_com(chains: Sequence[TableParts], r0_nm: float, k: float) -> dict:
     """The flat-bottom COM restraint between two chains: centres weighted by OpenMM's element masses (as
-    ``build.add_com_restraint``, so hydrogen mass repartitioning leaves it unchanged), ``r0_nm``, ``k`` (kJ/mol/nm^2).
+    ``openmm_build.add_com_restraint``, so hydrogen mass repartitioning leaves it unchanged), ``r0_nm``, ``k``
+    (kJ/mol/nm^2).
 
     Raises:
         ValueError: not two chains, or a chain without element masses (``SystemParams.from_openmm`` without its
@@ -252,7 +251,7 @@ def _spec(
     return BatchSpec(energy, table_sizes, dims, com, constraint_kernel if dims is not None else None)
 
 
-def _layout(spec: BatchSpec, parts: TableParts) -> dict:
+def _one_system_tables(spec: BatchSpec, parts: TableParts) -> dict:
     """One system's tables for ``spec``, without the Pallas bonded slots."""
     e, sizes, own, com = spec.energy, spec.size_dict, parts.own, parts.com
     need = _sizes(own)
@@ -296,33 +295,33 @@ def _layout(spec: BatchSpec, parts: TableParts) -> dict:
 
 def make_spec(
     systems: Sequence[TableParts],
-    dtype: str = "float32",
+    dtype: str = "mixed",
     pair_mode: str = "dense",
     bonded: str = "xla",
     constraint_kernel: str | None = None,
-    n_atoms: int | None = None,
     atom_multiple: int = ATOM_MULTIPLE,
     sizes: dict | None = None,
     com: bool | None = None,
 ) -> BatchSpec:
     """The spec of tables for ``systems`` (``TableParts``; one force field, any sizes): padded to the largest
-    system (at least ``sizes``, or ``n_atoms`` atoms), the atom count rounded up to a multiple of ``atom_multiple`` (1:
-    no rounding). ``make_atom_tables(spec, ...)`` gives the tables of these or any other systems that fit; everything
+    system (at least ``sizes``), the atom count rounded up to a multiple of ``atom_multiple`` (1: no rounding).
+    ``make_atom_tables(spec, ...)`` gives the tables of these or any other systems that fit; everything
     compiled for the spec serves them all.
 
-    dtype: "float32", "mixed" (float32 forces and noise, float64 state and energy sums) or "float64" (the last two need
-    ``jax_enable_x64``). pair_mode: "dense" / "unique" (XLA) or "pallas" (GPU, float32 compute); bonded: "xla" or
+    dtype: "mixed" (float32 forces and noise, float64 state and energy sums), "float64" or "float32" (the first two
+    need ``jax_enable_x64``). pair_mode: "dense" / "unique" (XLA) or "pallas" (GPU, float32 compute); bonded: "xla" or
     "pallas" (its slot sizes are the max over ``systems`` and ``sizes``' ``slot_*``); constraint_kernel: None (XLA
     SHAKE/RATTLE sweeps), "float32" or "float64" (Pallas, GPU). sizes: lower bounds on the padded sizes
-    (``system_sizes`` of a whole dataset, slot sizes included, or a spec's ``size_dict``; n_constraints > 0 gives
-    constraint tables), so that other systems fit the same spec; com: carry COM restraint tables even if none of these
-    systems has one (default: only if one does).
+    (``system_sizes`` of a whole dataset, slot sizes included, a spec's ``size_dict``, or just ``{"n_atoms": N}``;
+    n_constraints > 0 gives constraint tables), so that other systems fit the same spec; com: carry COM restraint
+    tables even if none of these systems has one (default: only if one does).
 
     Every replica of a batch costs as much as one of its largest system (O(n_atoms^2) pair terms): batch systems of
     similar size.
 
     Raises:
-        ValueError: the systems are of different force fields, or ``n_atoms`` is below a system's or ``sizes``'.
+        ValueError: the systems are of different force fields, an option is not one of those above, or ``dtype``
+            needs float64 and ``jax_enable_x64`` is off.
     """
     parts = _check_parts(systems)
     for p in parts[1:]:
@@ -332,14 +331,12 @@ def make_spec(
     floor = dict(sizes or {})
     used = max_sizes([_sizes(p.own) for p in parts])
     used = {k: max(v, int(floor.get(k, 0))) for k, v in used.items()}
-    n = used["n_atoms"] if n_atoms is None else n_atoms
-    if n < used["n_atoms"]:
-        raise ValueError(f"n_atoms {n} < the largest system's or the sizes' {used['n_atoms']}")
-    used["n_atoms"] = -(-n // atom_multiple) * atom_multiple
+    used["n_atoms"] = -(-used["n_atoms"] // atom_multiple) * atom_multiple
     com = any(p.com is not None for p in parts) if com is None else com
     spec = _spec(parts[0].shared, used, dtype, pair_mode, bonded, constraint_kernel, com)
+    check_x64(dtype)
     if bonded == "pallas":  # slot sizes: the max over these systems' (padded to the spec) and the floor's
-        lists = [_slot_lists(_layout(spec, p)["energy"])[2] for p in parts]
+        lists = [_slot_lists(_one_system_tables(spec, p)["energy"])[2] for p in parts]
         slot = {k: max([s[k] for s in lists] + [int(floor.get(f"slot_{k}", 0))]) for k in lists[0]}
         used.update({f"slot_{k}": v for k, v in slot.items()})
         spec = _spec(parts[0].shared, used, dtype, pair_mode, bonded, constraint_kernel, com)
@@ -359,7 +356,7 @@ def make_atom_tables(spec: BatchSpec, systems: Sequence[TableParts]) -> dict:
     parts = _check_parts(systems)
     if spec.constraint_dims is None and any(len(p.own["constraint_pairs"]) for p in parts):
         raise ValueError("a system has distance constraints but the spec was made without any")
-    tables = [_layout(spec, p) for p in parts]
+    tables = [_one_system_tables(spec, p) for p in parts]
     if spec.energy.bonded == "pallas":
         sizes = {k[5:]: v for k, v in spec.size_dict.items() if k.startswith("slot_")}
         for t in tables:
@@ -395,11 +392,73 @@ def system_tables(tables: dict, s: int | jax.Array) -> dict:
     return jax.tree.map(lambda a: a[s], tables)
 
 
+def map_rows(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """``call(tables, system_index, *rows)``: ``fn(one system's tables, *row arguments)`` over the rows, each with its
+    system's tables. ``system_index`` None: row i <-> system i (one ``vmap`` over tables and rows together), or every
+    row the only system (its tables unbatched under the ``vmap``); otherwise a host integer array, each row gathering
+    its system's tables.
+
+    Raises:
+        ValueError: the rows are not one per system (without ``system_index``), or ``system_index`` is not one valid
+            system per row.
+    """
+    direct = jax.jit(jax.vmap(fn))
+
+    @jax.jit
+    def one_system(tables: dict, *rows: jax.Array) -> Any:
+        system = system_tables(tables, 0)
+        return jax.vmap(lambda *r: fn(system, *r))(*rows)
+
+    @jax.jit
+    def gathered(tables: dict, index: jax.Array, *rows: jax.Array) -> Any:
+        return jax.vmap(lambda s, *r: fn(system_tables(tables, s), *r))(index, *rows)
+
+    def call(tables: dict, system_index: ArrayLike | None, *rows: jax.Array) -> Any:
+        n, s = rows[0].shape[0], n_systems(tables)
+        if system_index is not None:
+            index = np.asarray(system_index)
+            if index.shape != (n,) or index.min(initial=0) < 0 or index.max(initial=0) >= s:
+                raise ValueError(f"system_index: expected one system (0..{s - 1}) per row ({n} rows), got {index}")
+            return gathered(tables, jnp.asarray(index, jnp.int32), *rows)
+        if s == 1:
+            return one_system(tables, *rows)
+        if n != s:
+            raise ValueError(f"{n} rows for tables of {s} systems: pass one row per system, or a system_index")
+        return direct(tables, *rows)
+
+    return call
+
+
 def pad_positions(positions: Iterable[ArrayLike], n_atoms: int, dtype: DTypeLike | None = None) -> np.ndarray:
     """Structures of different sizes (each (..., n_i, 3), same leading shape) as one array (len, ..., n_atoms, 3),
-    zero-padded: every entry point (``make_force_fn`` / ``make_energy_fn``, ``make_md`` / ``make_remd`` ``init``)
-    moves padding atoms to the ghost positions itself (``dynamics.place_ghosts``).
+    zero-padded: every entry point (the energy / force functions, ``make_md`` / ``make_remd`` ``init``) moves padding
+    atoms to the ghost positions itself (``place_ghosts``).
     """
     pad = lambda x: np.concatenate([x, np.zeros((*x.shape[:-2], n_atoms - x.shape[-2], 3), x.dtype)], -2)
     out = np.stack([pad(np.asarray(x)) for x in positions])
     return out if dtype is None else out.astype(dtype)
+
+
+def place_ghosts_row(x: jax.Array, n_real: jax.Array) -> jax.Array:
+    """``place_ghosts`` of one row ``x`` (n_atoms, 3)."""
+    index = jnp.arange(x.shape[0])
+    real = (index < n_real)[:, None]
+    centroid = jnp.where(real, x, 0.0).sum(0) / n_real.astype(x.dtype)
+    k = (index - n_real).astype(x.dtype)
+    offset = jnp.stack([GHOST_DISTANCE + GHOST_SPACING * k, jnp.zeros_like(k), jnp.zeros_like(k)], -1)
+    return jnp.where(real, x, centroid + offset)
+
+
+_place_ghosts = jax.jit(jax.vmap(place_ghosts_row))
+
+
+def place_ghosts(positions: ArrayLike, n_real: ArrayLike) -> jax.Array:
+    """``positions`` (rows, n_atoms, 3) with row i's atoms from ``n_real[i]`` on (a scalar: every row) at the ghost
+    positions, whatever they held: the centroid of the row's real atoms + (GHOST_DISTANCE + k GHOST_SPACING, 0, 0),
+    k = 0, 1, ..., where they contribute exactly nothing and never sit on top of each other. The one ghost rule,
+    applied at every entry point: the energy / force functions per call, ``make_md`` / ``make_remd`` ``init`` on the
+    starting positions (the integrator then never moves the massless ghosts).
+    """
+    x = jnp.asarray(positions)
+    n_real = jnp.broadcast_to(jnp.asarray(n_real, jnp.int32), x.shape[:1])
+    return _place_ghosts(x, n_real)

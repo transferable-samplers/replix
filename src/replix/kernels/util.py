@@ -5,11 +5,6 @@ from __future__ import annotations
 import numpy as np
 from jax.typing import ArrayLike
 
-# dtype -> (compute, energy accumulation) of the force terms. "mixed" mirrors OpenMM CUDA Precision=mixed for the force
-# side: every term and the whole gradient in float32, the energy summed in float64. (The integrator's own split, noise
-# vs state dtype, is ``batch.PRECISIONS``.)
-PRECISIONS = {"float32": ("float32", "float32"), "mixed": ("float32", "float64"), "float64": ("float64", "float64")}
-
 
 def as_float(a: ArrayLike | None) -> np.ndarray | None:
     """``a`` as a float64 numpy array (None stays None)."""

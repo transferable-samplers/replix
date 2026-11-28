@@ -31,8 +31,8 @@ class SystemParams:
 
     The two masses differ even without repartitioning: OpenMM's element table (standard atomic weights, H 1.007947,
     C 12.01078, N 14.00672, O 15.99943) is not the Amber force fields' (H 1.008, C 12.01, N 14.01, O 16.00).
-    ``build.add_com_restraint`` weights the COM restraint by the element masses, so composing a system from chains
-    (``batch.join_table_parts``) needs them to give the same restraint.
+    ``openmm_build.add_com_restraint`` weights the COM restraint by the element masses, so composing a system from
+    chains (``batch.join_table_parts``) needs them to give the same restraint.
     """
 
     ff: dict
@@ -48,18 +48,19 @@ class SystemParams:
 
     @classmethod
     def from_openmm(cls, system: Any, topology: app.Topology | None = None) -> SystemParams:
-        """From an OpenMM ``System`` (GB99dms, ff14SBonlysc/GBn2 or ff14SB/OBC1, optionally with ``build``'s
+        """From an OpenMM ``System`` (GB99dms, ff14SBonlysc/GBn2 or ff14SB/OBC1, optionally with ``openmm_build``'s
         restraints) and its ``topology`` (for the element masses; None: none, and the system cannot take part in a
         COM restraint made by ``batch.join_table_parts``).
         """
         from . import openmm_system as om
 
+        _require_openmm()
         masses = om.particle_masses(system)
         element = None if topology is None else element_masses(topology)
         if element is not None and len(element) != len(masses):
             raise ValueError(f"topology has {len(element)} atoms, the System {len(masses)} particles")
         return cls(
-            ff=om.extract_amber_params(system, temperature=300.0),
+            ff=om.extract_amber_params(system),
             restraints=om.extract_flat_bottom_restraints(system),
             com=om.extract_com_restraint(system),
             masses=masses,
@@ -71,11 +72,12 @@ class SystemParams:
     def from_pdb(
         cls, pdb_path: str | PathLike, forcefield: str, **kwargs: Any
     ) -> tuple[SystemParams, app.Topology, np.ndarray]:
-        """``(params, topology, positions_nm)`` from a PDB: ``build.build_system(pdb_path, forcefield, **kwargs)``
-        then ``from_openmm``.
+        """``(params, topology, positions_nm)`` from a PDB: ``openmm_build.build_system(pdb_path, forcefield,
+        **kwargs)`` then ``from_openmm``.
         """
-        from .build import build_system
+        from .openmm_build import build_system
 
+        _require_openmm()
         system, topology, positions = build_system(pdb_path, forcefield, **kwargs)
         return cls.from_openmm(system, topology), topology, positions
 
@@ -97,12 +99,10 @@ class SystemParams:
 
     @classmethod
     def from_flat(cls, flat: dict) -> SystemParams:
-        from .openmm_system import _ARRAY_KEYS, _PAIR_MATRIX_KEYS
+        from .openmm_system import ARRAY_KEYS
 
-        if stale := sorted(k for k in _PAIR_MATRIX_KEYS if f"ff/{k}" in flat):
-            raise ValueError(f"saved in the format before per-atom parameters ({stale}): rebuild from the System")
         group = lambda name: {k.split("/", 1)[1]: v for k, v in flat.items() if k.startswith(name + "/")}
-        ff = dict.fromkeys(_ARRAY_KEYS)
+        ff = dict.fromkeys(ARRAY_KEYS)
         for k, v in group("ff").items():  # scalars back to Python scalars, as extract_amber_params gives them
             ff[k] = v.item() if np.ndim(v) == 0 else v
         seq = lambda g: tuple(g[str(i)] for i in range(len(g)))
@@ -124,9 +124,16 @@ class SystemParams:
             return cls.from_flat({k: f[k] for k in f.files})
 
 
+def _require_openmm() -> None:
+    try:
+        import openmm  # noqa: F401
+    except ImportError as err:
+        raise ImportError('building a system needs OpenMM: pip install "replix[openmm]"') from err
+
+
 def element_masses(topology: app.Topology) -> np.ndarray:
     """(n_atoms,) daltons: OpenMM's element mass of every atom of ``topology`` (``atom.element.mass``, as
-    ``build.add_com_restraint`` weights the COM restraint), not the force field's particle masses.
+    ``openmm_build.add_com_restraint`` weights the COM restraint), not the force field's particle masses.
 
     Raises:
         ValueError: an atom has no element.
@@ -135,5 +142,5 @@ def element_masses(topology: app.Topology) -> np.ndarray:
     for atom in topology.atoms():
         if atom.element is None:
             raise ValueError(f"atom {atom.index} ({atom.name}, residue {atom.residue.name}) has no element")
-        out.append(atom.element.mass.value_in_unit(atom.element.mass.unit))  # as build.add_com_restraint
+        out.append(atom.element.mass.value_in_unit(atom.element.mass.unit))  # as openmm_build.add_com_restraint
     return np.array(out)

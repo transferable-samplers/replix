@@ -12,8 +12,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .build import _dihedral_angle, _residue_atom_indices
-from .proline import _rotate
+from .geometry import dihedral_angle, residue_atom_indices, rotate_about_bond
 
 if TYPE_CHECKING:
     from jax.typing import ArrayLike
@@ -68,11 +67,11 @@ def backbone_torsions(topology: app.Topology) -> list[tuple[str, tuple[int, int,
     for chain in topology.chains():
         res = list(chain.residues())
         for k, r in enumerate(res):
-            at = _residue_atom_indices(r)
+            at = residue_atom_indices(r)
             if not {"N", "CA", "C"} <= at.keys():
                 continue
-            prev = _residue_atom_indices(res[k - 1]) if k > 0 else {}
-            nxt = _residue_atom_indices(res[k + 1]) if k + 1 < len(res) else {}
+            prev = residue_atom_indices(res[k - 1]) if k > 0 else {}
+            nxt = residue_atom_indices(res[k + 1]) if k + 1 < len(res) else {}
             if "C" in prev:
                 out.append(("phi" if r.name != "PRO" else "phi_pro", (prev["C"], at["N"], at["CA"], at["C"])))
             if "N" in nxt:
@@ -95,22 +94,11 @@ def set_backbone(
         side = _side(adj, q[1], q[2])
         if side is None:
             continue
-        delta = target - _dihedral_angle(*(x[i] for i in q))
+        delta = target - dihedral_angle(*(x[i] for i in q))
         if q[0] in side:
             delta = -delta
-        x = _rotate(x, side, q[1], q[2], delta)
+        x = rotate_about_bond(x, side, q[1], q[2], delta)
     return x
-
-
-def closest_far_pair(topology: app.Topology, positions_nm: ArrayLike, min_bonds: int = 4) -> tuple[float, int, int]:
-    """(distance nm, i, j) of the closest pair of atoms at least ``min_bonds`` bonds apart (or in different chains)."""
-    x = np.asarray(positions_nm, dtype=float)
-    adj = _bond_graph(topology)
-    near = _near_mask(adj, min_bonds)
-    d = np.linalg.norm(x[:, None] - x[None], axis=-1)
-    d[near] = np.inf
-    i, j = np.unravel_index(np.argmin(d), d.shape)
-    return float(d[i, j]), int(i), int(j)
 
 
 # side-chain chi1 / chi2: (rotated bond's far atom names, 4th atom names), first present wins
@@ -124,7 +112,7 @@ def chi_quads(topology: app.Topology) -> dict[int, list[tuple[int, int, int, int
     for r in topology.residues():
         if r.name == "PRO":
             continue
-        at = _residue_atom_indices(r)
+        at = residue_atom_indices(r)
         prev = ("N", "CA")
         quads = []
         for far, fourth in _CHI:
@@ -145,9 +133,9 @@ def relieve_side_chains(
     """Copy of ``positions_nm`` with side-chain rotamers (chi1 in -60/180/60, chi2 in -60/180/60, +-90 for aromatic
     rings) chosen, residue by residue, to maximize the closest distance of the residue's side chain to atoms at least
     ``min_bonds`` bonds away in the same chain (other chains are ignored: run_simulation moves them apart with
-    build.separate_chains before minimizing), for residues with such a contact below ``target_nm``; a few rounds, as
-    one residue's choice changes its neighbours' room. Rigid rotations about CA-CB / CB-CG: bonds, angles, chirality
-    unchanged.
+    openmm_build.separate_chains before minimizing), for residues with such a contact below ``target_nm``; a few
+    rounds, as one residue's choice changes its neighbours' room. Rigid rotations about CA-CB / CB-CG: bonds, angles,
+    chirality unchanged.
     """
     x = np.array(positions_nm, dtype=float)
     adj = _bond_graph(topology)
@@ -164,10 +152,10 @@ def relieve_side_chains(
         return d.min()
 
     def set_chi(xx: np.ndarray, q: tuple[int, int, int, int], side: list[int], target: float) -> np.ndarray:
-        delta = np.radians(target) - _dihedral_angle(*(xx[i] for i in q))
+        delta = np.radians(target) - dihedral_angle(*(xx[i] for i in q))
         if q[0] in side:
             delta = -delta
-        return _rotate(xx, side, q[1], q[2], delta)
+        return rotate_about_bond(xx, side, q[1], q[2], delta)
 
     for _ in range(rounds):
         changed = False

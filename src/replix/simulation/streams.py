@@ -19,17 +19,15 @@ from jax.typing import ArrayLike
 
 
 def stable_hash(s: str) -> int:
-    """generate_remd.stable_hash: process-independent (unlike ``hash``)."""
+    """A hash of ``s`` that is the same in every process (unlike ``hash``)."""
     return int(hashlib.sha1(s.encode()).hexdigest(), 16)  # noqa: S324 (seeding, not security)
 
 
 # Random streams: everything is a fold_in chain off a run's root key, first by purpose, then phase, then counter.
-# 4 and 5 are reserved (a since-removed reservoir mode), so the other streams are unchanged. SCRAMBLE: run_simulation's
-# --anneal start trajectories (named for the since-removed --scramble; kept at 2 so anneal streams are unchanged).
-# LADDER / COM_RADIUS: per-sequence
-# jittered ladder endpoints and COM restraint radius (drawn with seed 0, so all seeds of a sequence share them).
-# VELOCITY: ``remd.make_remd``'s Maxwell-Boltzmann starting velocities.
-PROPAGATE, SWAP, SCRAMBLE, LADDER, COM_RADIUS, VELOCITY = 0, 1, 2, 3, 6, 7
+# ANNEAL: the root keys of run_simulation's --anneal start trajectories. LADDER / COM_RADIUS: per-sequence jittered
+# ladder endpoints and COM restraint radius (drawn with seed 0, so all seeds of a sequence share them). VELOCITY:
+# ``remd.make_remd``'s Maxwell-Boltzmann starting velocities.
+PROPAGATE, SWAP, ANNEAL, LADDER, COM_RADIUS, VELOCITY = 0, 1, 2, 3, 6, 7
 WARMUP, PRODUCTION = 0, 1
 
 

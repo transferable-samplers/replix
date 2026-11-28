@@ -10,7 +10,7 @@ replix is an implicit-solvent peptide simulation engine, written to generate lar
 
 ```bash
 # Clone repo
-git clone https://github.com/charliebtan/replix.git
+git clone https://github.com/transferable-samplers/replix.git
 cd replix
 
 # Create a virtual environment and install in editable mode, pinned to the validated versions
@@ -18,7 +18,7 @@ uv venv --python 3.12 .venv
 uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
 ```
 
-Then compute your first energy!
+Then compute your first energies and forces, on a PDB shipped in `examples/` (run from the repository root):
 
 ```python
 import jax
@@ -27,17 +27,19 @@ jax.config.update("jax_enable_x64", True)
 
 import replix as rx
 
-params, topology, x0 = rx.SystemParams.from_pdb("Ace-Ala-Nme.pdb", "gb99dms")
+params, topology, x0 = rx.SystemParams.from_pdb("examples/Ace-Ala-Nme.pdb", "gb99dms")
 systems = [rx.table_parts(params)]
-spec = rx.make_spec(systems, "mixed")
+spec = rx.make_spec(systems)
 tables = rx.pair_tables(spec, rx.make_atom_tables(spec, systems))
 
-energy = rx.make_energy_fn(spec)
-print(energy(tables, rx.pad_positions([x0], spec.n_atoms)))  # (1,) kJ/mol
+energy_and_force = rx.make_energy_and_force_fn(spec)
+energies, forces = energy_and_force(tables, rx.pad_positions([x0], spec.n_atoms))
+print(energies)  # (1,) kJ/mol; forces: (1, n_atoms, 3) kJ/mol/nm
 ```
 
-> `jax`, `openmm` and `numpy` are pinned in `pyproject.toml`, and `constraints.txt` pins everything they pull in. The Pallas kernels follow `jax.experimental.pallas`, which changes between JAX releases, so other versions are untested.
-> `openmm` is only needed to build systems: a saved system loads and runs without it.
+> `jax` and `numpy` are pinned in `pyproject.toml`, and `constraints.txt` pins everything they pull in. The Pallas kernels follow `jax.experimental.pallas`, which changes between JAX releases, so other versions are untested.
+> `openmm` is an extra (`pip install -e ".[openmm]"`, included in `dev`). It is only needed to build systems: a saved system loads and runs without it.
+> On a machine without a GPU, leave out `cuda12`: the XLA kernels (the default) run on the CPU.
 
 For the full API, including mixed batches of systems at compile time and at runtime, see [Usage](usage.md). For development setup and the checks, see [Contributing](contributing.md).
 
@@ -60,5 +62,7 @@ For the full API, including mixed batches of systems at compile time and at runt
 All three are built with `CutoffNonPeriodic` at 2 nm. By default `rx.build_system` adds flat-bottom chirality restraints (every C-alpha, Thr / Ile C-beta) and trans omega restraints (every non-X-Pro peptide bond).
 
 ## License
+
+replix is released under the Apache License 2.0.
 
 The GB99dms and ff14SBonlysc force-field files under `src/replix/system/forcefields/` are third-party, MIT licensed (see the licence files alongside them).

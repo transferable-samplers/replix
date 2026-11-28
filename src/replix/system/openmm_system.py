@@ -1,10 +1,9 @@
 """Everything replix reads from an OpenMM ``System``: force-field parameters, flat-bottom torsion restraints,
-distance constraints and masses (``params.SystemParams.from_openmm``; ``dynamics.make_energy`` turns a System into its
-JAX energy).
+distance constraints and masses (``params.SystemParams.from_openmm``).
 
-The force-field parameter extraction (``extract_amber_params`` and its helpers) is adapted from
-transferable-samplers' JAX amber energy and returns numpy arrays (``energy`` converts them itself).
-openmm is only imported inside the functions, so the rest of the package runs without it.
+The force-field parameter extraction (``extract_amber_params`` and its helpers) returns numpy arrays
+(``kernels.energy`` converts them itself). openmm is only imported inside the functions, so the rest of the package
+runs without it.
 """
 
 from __future__ import annotations
@@ -15,13 +14,13 @@ import numpy as np
 
 from ..kernels.nonbonded import neck_matrix
 
-R_GAS = 8.314462618e-3  # kJ/(mol*K)
-# generate_remd.FLAT_BOTTOM_TORSION_EXPR: the chirality / omega restraints generate_remd.py adds
+# openmm_build.add_chirality_restraints / add_omega_restraints: flat-bottom torsion restraints (CustomTorsionForce)
 FLAT_BOTTOM_TORSION_EXPR = "0.5*k*max(0, min(dtheta, twopi-dtheta) - tol)^2; dtheta = abs(theta-theta0)"
-# build.add_com_restraint: two-chain flat-bottom centre-of-mass restraint (CustomCentroidBondForce, per-bond r0 and k)
+# openmm_build.add_com_restraint: two-chain flat-bottom centre-of-mass restraint (CustomCentroidBondForce, per-bond r0
+# and k)
 COM_RESTRAINT_EXPR = "0.5*k*max(0, distance(g1, g2) - r0)^2"
 
-_ARRAY_KEYS = (
+ARRAY_KEYS = (
     "bond_indices",
     "bond_k",
     "bond_r0",
@@ -51,12 +50,10 @@ _ARRAY_KEYS = (
     "gb_neck_m0_table",
     "gb_neck_d0_table",
 )
-# Keys of the format before per-atom parameters (whole-system (n, n) matrices); SystemParams.from_flat rejects them.
-_PAIR_MATRIX_KEYS = ("nb_pair_mask", "nb_sigma_ij", "nb_eps_ij", "nb_qq_ij", "gb_qq", "gb_neck_m0", "gb_neck_d0")
 
 
 def extract_com_restraint(system: Any, n_atoms: int | None = None) -> dict | None:
-    """The CustomCentroidBondForce of ``build.add_com_restraint`` as {wa, wb: (n_atoms,) group weights normalized
+    """The CustomCentroidBondForce of ``openmm_build.add_com_restraint`` as {wa, wb: (n_atoms,) group weights normalized
     to 1 (zero elsewhere, padded to ``n_atoms``), r0 (nm), k (kJ/mol/nm^2)}, or None if the system has none.
     """
     import openmm
@@ -82,7 +79,7 @@ def extract_com_restraint(system: Any, n_atoms: int | None = None) -> dict | Non
         w.append(wg)
     groups, (r0, k) = force.getBondParameters(0)
     if list(groups) != [0, 1]:
-        raise ValueError(f"CustomCentroidBondForce: the COM restraint's bond joins groups {list(groups)}, expected [0, 1]")
+        raise ValueError(f"CustomCentroidBondForce: the COM restraint joins groups {list(groups)}, expected [0, 1]")
     return dict(wa=w[0], wb=w[1], r0=np.float64(r0), k=np.float64(k))
 
 
@@ -103,7 +100,7 @@ def distance_constraints(system: Any) -> tuple[np.ndarray, np.ndarray]:
 
 
 def extract_flat_bottom_restraints(system: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """(quads, theta0, tol, k) from every CustomTorsionForce with generate_remd's flat-bottom expression."""
+    """(quads, theta0, tol, k) from every CustomTorsionForce with the flat-bottom expression."""
     import openmm
 
     quads, theta0, tol, k = [], [], [], []
@@ -131,7 +128,7 @@ def extract_flat_bottom_restraints(system: Any) -> tuple[np.ndarray, np.ndarray,
     return np.array(quads, np.int32).reshape(-1, 4), np.array(theta0), np.array(tol), np.array(k)
 
 
-def extract_amber_params(system: Any, temperature: float = 310.0) -> dict[str, Any]:
+def extract_amber_params(system: Any) -> dict[str, Any]:
     """Force-field parameters of an OpenMM ``System`` as a dict of numpy arrays and Python scalars.
 
     Everything is per atom or per term, nothing per pair: the bonded terms, the 1-4 exceptions and the nonbonded
@@ -145,7 +142,6 @@ def extract_amber_params(system: Any, temperature: float = 310.0) -> dict[str, A
 
     p: dict[str, Any] = {
         "n_atoms": system.getNumParticles(),
-        "kt_inv": 1.0 / (R_GAS * temperature),
         "nb_use_cutoff": False,
         "nb_cutoff": 0.0,
         "nb_krf": 0.0,
@@ -161,7 +157,7 @@ def extract_amber_params(system: Any, temperature: float = 310.0) -> dict[str, A
         "gb_neck_offset": 0.0,
         "gb_neck_cut": 0.0,
     }
-    arrays: dict[str, np.ndarray | None] = dict.fromkeys(_ARRAY_KEYS)
+    arrays: dict[str, np.ndarray | None] = dict.fromkeys(ARRAY_KEYS)
     # read elsewhere (``extract_flat_bottom_restraints``, ``extract_com_restraint``) or without an energy
     elsewhere = (openmm.CustomTorsionForce, openmm.CustomCentroidBondForce, openmm.CMMotionRemover)
     extractors = {
@@ -177,7 +173,7 @@ def extract_amber_params(system: Any, temperature: float = 310.0) -> dict[str, A
         if kind is None:
             if not isinstance(force, elsewhere):
                 raise ValueError(
-                    f"{type(force).__name__}: a force replix has no term for (it would be dropped silently). Supported: "
+                    f"{type(force).__name__}: a force replix has no term for (it would be dropped). Supported: "
                     f"{', '.join(k.__name__ for k in (*extractors, *elsewhere))}"
                 )
             continue

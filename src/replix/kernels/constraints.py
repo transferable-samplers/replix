@@ -125,11 +125,9 @@ def shake_pallas(
     x_ref: jax.Array,
     x: jax.Array,
     stages: tuple[tuple[Any, float | None, int], ...],
-    return_sweeps: bool = False,
-) -> jax.Array | tuple[jax.Array, jax.Array]:
+) -> jax.Array:
     """``shake_xla`` in the kernel (``_solve``), sweeps in ``stages`` (``stages_for``)."""
-    out, k = _solve(kt, x_ref, x, "shake", stages)
-    return (out, k) if return_sweeps else out
+    return _solve(kt, x_ref, x, "shake", stages)[0]
 
 
 # ================================================================================================ RATTLE
@@ -167,11 +165,9 @@ def rattle_pallas(
     v: jax.Array,
     stages: tuple[tuple[Any, float | None, int], ...],
     step: ArrayLike | None = None,
-    return_sweeps: bool = False,
-) -> jax.Array | tuple[jax.Array, jax.Array]:
+) -> jax.Array:
     """``rattle_xla`` in the kernel (``_solve``); ``step``: the replica's timestep (scales the tolerance test only)."""
-    out, k = _solve(kt, x, v, "rattle", stages, step)
-    return (out, k) if return_sweeps else out
+    return _solve(kt, x, v, "rattle", stages, step)[0]
 
 
 # ================================================================================================ Pallas kernel

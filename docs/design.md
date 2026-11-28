@@ -20,11 +20,24 @@ With that in mind, we've strived for the following:
 
 The package has three layers, each owning a single concern:
 
+```
+replix/
+  constants.py       KB, the precision table, the ghost placement
+  potential.py       public: make_energy_and_force_fn, make_energy_fn, make_force_fn
+  system/            systems and tables: openmm_build, openmm_system, params, batch, geometry, backbone
+  kernels/           internal: energy_and_grad (bonded, nonbonded), the constraint solver
+  simulation/        md.py (make_md, with anneal) and remd.py (make_remd), public;
+                     dynamics.py (the integrator), internal; streams, ladders, minimize
+  run_simulation.py  the production CLI
+```
+
 | Directory | Responsibility |
 |---|---|
 | `system/` | Building systems (OpenMM → `SystemParams`) and turning them into tables (`TableParts` → `BatchSpec` + tables) |
 | `kernels/` | The potential energy and its analytic gradient (bonded, nonbonded), and the constraint solver |
 | `simulation/` | The integrator, MD and REMD on the device, random streams, temperature ladders, minimization |
+
+Everything public is exported from the top level (`rx.make_md`, `rx.make_energy_fn`, ...; `replix.__all__`); where a file sits does not decide whether it is public. `kernels.energy.energy_and_grad_fn` has two consumers: `potential.py`, and the integrator that `make_md` / `make_remd` are built on.
 
 `run_simulation.py` sits on top as the production pipeline, a caller of the same public API as any external user (see [Production](production.md)).
 
@@ -32,12 +45,12 @@ Data flows one way:
 
 ```
 PDB / OpenMM System ──► SystemParams ──► TableParts ──► make_spec ──► BatchSpec (static)
-   (system/build)       (numpy)          (cacheable)        │
+   (openmm_build)       (numpy)          (cacheable)        │
                                                             ▼
                                      make_atom_tables ──► tables (numpy, host)
                                                             │ pair_tables
                                                             ▼
-                                     tables (device, pair matrices) ──► make_energy_fn / make_force_fn
+                                     tables (device, pair matrices) ──► make_energy_and_force_fn
                                                                         make_md / make_remd
 ```
 
@@ -49,11 +62,11 @@ OpenMM is imported only in the first step; JAX is touched only from `pair_tables
 
 **Responsibility:** building the OpenMM `System` replix simulates and extracting it into plain arrays.
 
-- `build.build_system(pdb, forcefield, ...)` — validates the starting structure (all-L, all-trans omega), creates the `System` (`CutoffNonPeriodic`, 2 nm) and adds the flat-bottom chirality and omega restraints, and optionally the two-chain COM restraint. `create_system` is the same without the structure check, for a topology built in memory (e.g. one chain of a PDB).
-- `openmm_system.extract_amber_params` and friends — read the force-field parameters, restraints, masses and constraints out of the `System`.
+- `openmm_build.create_system(topology, positions, forcefield, ...)` — creates the `System` (`CutoffNonPeriodic`, 2 nm) and adds the flat-bottom chirality and omega restraints, and optionally the two-chain COM restraint. `build_system(pdb, forcefield, ...)` reads a PDB, validates the starting structure (all-L, all-trans omega) and forwards its keywords to `create_system`.
+- `openmm_system.extract_amber_params` and friends — read the force-field parameters, restraints, masses and constraints out of the `System`. A force with no counterpart in replix raises, so nothing is dropped silently.
 - `params.SystemParams` — the result: numpy arrays and Python scalars, with `save` / `load`. It holds two sets of masses: the System's particle masses (the integrator's, after HMR) and the topology's OpenMM element masses (the COM restraint's weights).
 
-`backbone.py` and `proline.py` hold the start-structure helpers used by the production pipeline (PPII backbone, rotamer relief, cis X-Pro handling).
+`backbone.py` and `geometry.py` hold the start-structure helpers used by the production pipeline (PPII backbone, rotamer relief, the check for bonds threaded through rings).
 
 ?> The COM restraint built by `build_system` is weighted by **OpenMM's element masses** (`atom.element.mass`), i.e. on the molecule before hydrogen mass repartitioning, so HMR leaves the Hamiltonian unchanged. These are OpenMM's standard atomic weights, which differ slightly from the Amber force fields' particle masses (H 1.007947 vs 1.008, O 15.99943 vs 16.00, ...). `SystemParams` and `TableParts` carry them as `element_masses`, so that systems composed from chains with `join_table_parts` get the same restraint, bit for bit.
 
@@ -68,11 +81,11 @@ OpenMM is imported only in the first step; JAX is touched only from `pair_tables
 `table_parts(params)` takes a system apart into:
 
 - `shared` — its force field's global constants (`energy.energy_parts`), the same for every system of that force field.
-- `own` — its unpadded per-atom and per-term arrays (bonds, angles, torsion quads grouped by periodicity, restraints, exclusions, exceptions, masses, constraints), with atom indices local to the system.
+- `own` — its unpadded per-atom and per-term arrays (bonds, angles, torsion quads grouped by periodicity, restraints, exclusions, exceptions, masses, constraints, and the Pallas bonded kernel's per-atom term lists), with atom indices local to the system.
 - `com` — its COM restraint, or `None`.
 - `element_masses` — its OpenMM element masses, used only to weight a COM restraint between chains.
 
-Nothing in `own` crosses chains, so `join_table_parts` can join chains into a system by concatenating arrays and offsetting indices. This is why runtime composition is cheap: the slow step (torsion grouping) runs once per chain.
+Nothing in `own` crosses chains, so `join_table_parts` can join chains into a system by concatenating arrays and offsetting indices. This is why runtime composition is cheap: everything slow (torsion grouping, the bonded kernel's term lists) runs once per chain, and building a batch's tables is array padding and stacking.
 
 ### BatchSpec
 
@@ -93,7 +106,7 @@ These are numpy and O(n_atoms) per system: nothing per pair. `pair_tables(spec, 
 
 ### Ghost atoms
 
-Padding atoms are **ghosts**: massless (so the integrator never moves them), with zero coefficients in every term, and placed by `dynamics.place_ghosts` at the centroid of the row's real atoms plus (100 + k, 0, 0) nm for ghost k. There they contribute exactly zero energy and force, and never overlap each other, which would produce `0 × inf = NaN`. Ghost placement is the single rule, applied at every entry point: `make_force_fn` / `make_energy_fn` per call, and `make_md` / `make_remd` `init` on the starting positions. Callers zero-pad (`pad_positions`) and never place ghosts themselves.
+Padding atoms are **ghosts**: massless (so the integrator never moves them), with zero coefficients in every term, and placed by `place_ghosts` at the centroid of the row's real atoms plus (100 + k, 0, 0) nm for ghost k. There they contribute exactly zero energy and force, and never overlap each other, which would produce `0 × inf = NaN`. Ghost placement is the single rule, applied at every entry point: the energy / force functions per call, and `make_md` / `make_remd` `init` on the starting positions. Callers zero-pad (`pad_positions`) and never place ghosts themselves.
 
 Padding bonded terms are zero-force-constant copies of a real term.
 
@@ -106,8 +119,10 @@ Padding bonded terms are zero-force-constant copies of a real term.
 ```
 energy_and_grad = bonded    (bonded.py: bonds, angles, torsions, flat-bottom restraints)
                 + nonbonded (nonbonded.py: LJ, Coulomb, GB implicit solvent)
-                [+ COM restraint (energy.with_com_restraint)]
+                [+ COM restraint (energy.com_energy_and_grad)]
 ```
+
+`potential.py` wraps this into the three public builders. All three call the kernel once per row; the energies carry the analytic gradient as their VJP (`jax.custom_vjp`), so `jax.grad` of an energy is the forces' computation rather than a differentiation of the energy code, and the forces themselves are plain JAX code (differentiable again with the XLA kernels).
 
 Each term module has one handoff function (`make_bonded`, `make_nonbonded`) that chooses the implementation from the spec, with the implementations written side by side:
 
@@ -130,7 +145,7 @@ Two choices run through all of them:
 
 **Responsibility:** advancing positions and velocities of a batch of rows.
 
-`make_propagator(spec, timestep_fs, ...)` is the bare integrator. Each step follows OpenMM's `LangevinMiddleIntegrator` preceded by `CMMotionRemover`:
+`dynamics.make_propagator(spec, timestep_fs, ...)` is the bare integrator (internal: `make_md` / `make_remd` are its public faces). Each step follows OpenMM's `LangevinMiddleIntegrator` preceded by `CMMotionRemover`:
 
 1. remove the COM velocity;
 2. kick with F(x), then RATTLE;
@@ -141,7 +156,7 @@ Steps are a `lax.scan` within one call, `vmap`ped over rows. With a `system_inde
 
 **Timestep tiers.** With `hot_timestep_fs` / `timestep_cutoff_k`, each row selects its timestep from the temperature it is currently propagated at, and every timestep-dependent factor (kick, drifts, OU, SHAKE velocity correction) follows. In REMD this lets hot rungs take shorter steps while the time and frame accounting stay in base-timestep steps.
 
-`make_energy_fn` / `make_force_fn` are built on the same per-row machinery (`per_row`) without the integrator; `make_energy` is `make_force_fn` on a one-row unpadded batch, used by the minimizer.
+The energy / force builders use the same row-to-system mapping (`batch.map_rows`) without the integrator: a direct `vmap` over tables and rows when row i is system i, the single system's tables unbatched under the `vmap` when there is one, and a per-row gather only with an explicit `system_index`.
 
 ---
 
@@ -158,11 +173,13 @@ Steps are a `lax.scan` within one call, `vmap`ped over rows. With a `system_inde
 
 `make_md` is `make_remd` with one rung per run and no swaps (a one-rung DEO sweep draws nothing), so the two share their state, loop, recording, NaN retries, blow-up check and random streams.
 
+A warmup is a flag of `run`, not a separate loop: `run(..., warmup=True)` runs the same block on the warmup streams with their own counter and records nothing. `md.anneal` is a host loop of such calls that replaces the temperatures in between, so a ramp reuses one compiled function and every update gets the NaN retries and the blow-up check.
+
 ?> The state carries each replica's **temperature**, not its rung index. Ladders and rungs are derived from it (`remd.rungs`), so temperatures are ordinary arguments and new ladders of the same length reuse the compiled block.
 
 ### Random streams
 
-Every random number comes from a run's root key (`streams.run_key(seed, name)`) by `fold_in` chains: `(PROPAGATE, phase, iteration, attempt)` for Langevin noise, `(SWAP, phase, iteration)` for swap uniforms, `VELOCITY` for starting velocities, with warmup and production on separate phases. There is no generator state, so:
+Every random number comes from a run's root key (`streams.run_key(seed, name)`) by `fold_in` chains: `(PROPAGATE, phase, iteration, attempt)` for Langevin noise, `(SWAP, phase, iteration)` for swap uniforms, `VELOCITY` for starting velocities, with warmup and production on separate phases. Keys are always one per run, shape (n_runs, 2). There is no generator state, so:
 
 - a run is fixed by its root key, its sampler state and the iteration number, and resumes exactly from a checkpoint;
 - no stream is reused across replicas, iterations, phases or retries;
@@ -178,8 +195,9 @@ Per-sequence draws (jittered ladder endpoints, COM radius) come from the same ke
 
 The checks under `checks/` (see [Contributing](contributing.md#running-checks)) pin the design to OpenMM and to itself:
 
-- energies and forces vs OpenMM Reference, to 1e-6 (energy) and 1e-5 (force) relative, in float64;
+- energies and forces vs OpenMM Reference, to 1e-6 (energy) and 1e-5 (force) relative, in float64 (also run in CI, on the PDBs in `examples/`);
+- `jax.grad` of the energy vs the forces, and a Hessian-vector product vs finite differences of the forces;
 - batched vs each system alone, and Pallas vs XLA;
 - tables of systems joined from chains vs the same system built whole, bit for bit, and their COM restraint vs `build_system`'s, with and without HMR;
 - MD == one-rung REMD, and two REMD calls of 6 swaps == one of 12;
-- production regression runs (with a resume) bitwise identical across refactors.
+- production regression runs (with a resume) compared array by array across refactors.

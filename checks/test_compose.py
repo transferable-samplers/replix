@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory() as tmp:
                         ordered = [chains[i] for i in order]
                         whole = concatenate(ordered, com_of(ordered, 1.5, 1000.0) if com else None)
                         joined = [rx.join_table_parts([built[i] for i in order], 1.5 if com else None, 1000.0)]
-                        kw = dict(atom_multiple=1, n_atoms=pad["n_atoms"], sizes=pad, com=True)
+                        kw = dict(atom_multiple=1, sizes=pad, com=True)
                         spec = rx.make_spec(joined, dtype, bonded=bonded, constraint_kernel=ck, **kw)
                         spec_b = rx.make_spec([rx.table_parts(whole)], dtype, bonded=bonded, constraint_kernel=ck, **kw)
                         ok, detail = same(

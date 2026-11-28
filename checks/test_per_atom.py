@@ -48,7 +48,7 @@ def replix_energy_forces(params, x):
     systems = [rx.table_parts(params)]
     spec = rx.make_spec(systems, "float64", atom_multiple=1)
     tables = rx.pair_tables(spec, rx.make_atom_tables(spec, systems))
-    e, f = rx.make_force_fn(spec, tables=tables)(np.asarray(x)[None])
+    e, f = rx.make_energy_and_force_fn(spec)(tables, np.asarray(x)[None])
     return float(e[0]), np.asarray(f[0])
 
 

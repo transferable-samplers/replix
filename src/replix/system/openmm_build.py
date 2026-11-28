@@ -1,9 +1,6 @@
 """Build the OpenMM ``System`` replix simulates, with the chirality and omega restraints on by default.
 
-Copied from md-runner's ``src/generate_remd.py`` (``get_system``, ``add_chirality_restraints``,
-``add_omega_restraints``, ``validate_native_geometry`` and their helpers) so replix does not depend on it;
-the two produce identical Systems. Angles are in degrees and force
-constants in kcal/mol/rad^2 (generate_remd's config units). openmm is only imported inside the functions.
+Angles are in degrees and force constants in kcal/mol/rad^2. openmm is only imported inside the functions.
 """
 
 from __future__ import annotations
@@ -13,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .geometry import dihedral_angle, residue_atom_indices
 from .openmm_system import COM_RESTRAINT_EXPR, FLAT_BOTTOM_TORSION_EXPR
 
 if TYPE_CHECKING:
@@ -23,7 +21,7 @@ if TYPE_CHECKING:
     from openmm import app
 
 # (Calpha,N,C,Cbeta)/(Calpha,N,C,Halpha) improper convention: +35/-35 deg for L-amino acids in ideal
-# tetrahedral geometry, independent of residue (generate_remd.CHIRALITY_PHI0).
+# tetrahedral geometry, independent of residue.
 CHIRALITY_PHI0_DEG = 35.0
 KCAL_TO_KJ = 4.184
 # name -> (ForceField files, default implicitSolventKappa in 1/nm). GB99dms (Greener, Chem. Sci. 2024,
@@ -43,19 +41,6 @@ FORCEFIELDS = {
         0.7,
     ),
 }
-
-
-def _dihedral_angle(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> float:
-    """Torsion angle (radians, OpenMM's atan2 convention) for four position vectors."""
-    b0, b1, b2 = p0 - p1, p2 - p1, p3 - p2
-    b1 = b1 / np.linalg.norm(b1)
-    v = b0 - np.dot(b0, b1) * b1
-    w = b2 - np.dot(b2, b1) * b1
-    return np.arctan2(np.dot(np.cross(b1, v), w), np.dot(v, w))
-
-
-def _residue_atom_indices(residue: app.Residue) -> dict[str, int]:
-    return {atom.name: atom.index for atom in residue.atoms()}
 
 
 def _flat_bottom_torsion_force() -> openmm.CustomTorsionForce:
@@ -78,7 +63,7 @@ def chirality_entries(topology: app.Topology) -> list[tuple[str, tuple[int, int,
     for residue in topology.residues():
         if residue.name == "GLY":
             continue
-        atoms = _residue_atom_indices(residue)
+        atoms = residue_atom_indices(residue)
         if not {"N", "CA", "C", "CB"} <= atoms.keys():
             continue
         entries.append(("CA", (atoms["CA"], atoms["N"], atoms["C"], atoms["CB"]), phi0))
@@ -106,7 +91,7 @@ def omega_quads(topology: app.Topology, skip_pro: bool = False) -> list[tuple[in
         for res_i, res_j in zip(residues[:-1], residues[1:], strict=False):
             if skip_pro and res_j.name == "PRO":
                 continue
-            atoms_i, atoms_j = _residue_atom_indices(res_i), _residue_atom_indices(res_j)
+            atoms_i, atoms_j = residue_atom_indices(res_i), residue_atom_indices(res_j)
             ca_i = atoms_i.get("CH3") if res_i.name == "ACE" else atoms_i.get("CA")
             ca_j = atoms_j.get("C") if res_j.name == "NME" else atoms_j.get("CA")
             if ca_i is None or ca_j is None or "C" not in atoms_i or "N" not in atoms_j:
@@ -149,14 +134,14 @@ def validate_native_geometry(
     """
     pos = np.asarray(positions_nm, dtype=float)
     for kind, quad, theta0 in chirality_entries(topology):
-        native = np.degrees(_dihedral_angle(*(pos[i] for i in quad)))
+        native = np.degrees(dihedral_angle(*(pos[i] for i in quad)))
         if abs(native - np.degrees(theta0)) > chirality_tol_deg:
             raise ValueError(
                 f"Native {kind} chirality improper is {native:.1f} deg, expected ~{np.degrees(theta0):.1f} deg -- "
                 "structure may contain a D-amino acid or permuted atom ordering."
             )
     for quad in omega_quads(topology, skip_pro=allow_cis_pro):
-        native = np.degrees(_dihedral_angle(*(pos[i] for i in quad)))
+        native = np.degrees(dihedral_angle(*(pos[i] for i in quad)))
         if abs(abs(native) - 180.0) > omega_tol_deg:
             raise ValueError(
                 f"Native omega dihedral is {native:.1f} deg, expected ~180 deg (trans) -- "
@@ -171,13 +156,13 @@ def add_chirality_restraints(
     tol_deg: float = 25.0,
     k_kcal: float = 576.5,
 ) -> None:
-    """Flat-bottom impropers against Calpha and Thr/Ile Cbeta inversion (generate_remd.add_chirality_restraints)."""
+    """Flat-bottom impropers against Calpha and Thr/Ile Cbeta inversion."""
     entries = chirality_entries(topology)
     if not entries:
         return
     pos = np.asarray(positions_nm, dtype=float)
     for kind, quad, theta0 in entries:  # a large deviation means permuted atom ordering: fail, don't warn
-        native = np.degrees(_dihedral_angle(*(pos[i] for i in quad)))
+        native = np.degrees(dihedral_angle(*(pos[i] for i in quad)))
         if abs(native - np.degrees(theta0)) > 15.0:
             raise ValueError(
                 f"Native {kind} chirality improper is {native:.1f} deg, expected ~{np.degrees(theta0):.1f} deg -- "
@@ -192,7 +177,7 @@ def add_chirality_restraints(
 def add_omega_restraints(
     system: openmm.System, topology: app.Topology, tol_deg: float = 80.0, k_kcal: float = 576.5
 ) -> None:
-    """Flat-bottom restraint at trans (pi) on every non-X-Pro omega (generate_remd.add_omega_restraints)."""
+    """Flat-bottom restraint at trans (pi) on every non-X-Pro omega."""
     quads = omega_quads(topology, skip_pro=True)
     if not quads:
         return
@@ -220,13 +205,6 @@ def com_restraint_r0(topology: app.Topology, factor: float = COM_R0_FACTOR) -> f
     if len(chains) != 2:
         return None
     return max(factor * sum(RG0_NM * len(list(c.residues())) ** RG_NU for c in chains), COM_R0_MIN_NM)
-
-
-def legacy_com_restraint_r0(topology: app.Topology) -> float:
-    """The default radius before 2026-10-29: 3 x the random-coil Rg of both chains' residues pooled, 3 * 0.2 * N^0.6.
-    Used only to recognise runs started with it (run_simulation's resume check).
-    """
-    return 3 * RG0_NM * topology.getNumResidues() ** RG_NU
 
 
 def add_com_restraint(
@@ -261,32 +239,11 @@ def add_com_restraint(
 
 
 def build_system(
-    pdb_path: str | PathLike,
-    forcefield: str,
-    implicit_solvent_kappa: float | None = None,
-    constraints: str | None = "HBonds",
-    chirality_restraint: bool = True,
-    chirality_tol_deg: float = 25.0,
-    chirality_k_kcal: float = 576.5,
-    omega_restraint: bool = True,
-    omega_tol_deg: float = 80.0,
-    omega_k_kcal: float = 576.5,
-    hydrogen_mass: float | None = None,
-    com_restraint: bool = False,
-    com_r0_nm: float | None = None,
-    com_k: float = 1000.0,
-    com_r0_factor: float = COM_R0_FACTOR,
-    allow_cis_pro: bool = False,
+    pdb_path: str | PathLike, forcefield: str, allow_cis_pro: bool = False, **system_options: Any
 ) -> tuple[Any, Any, np.ndarray]:
-    """``(system, topology, positions_nm)`` from a PDB, as ``generate_remd.get_system`` builds it (CutoffNonPeriodic,
-    2 nm cutoff, no COM restraint) but with the chirality and omega restraints on by default. The starting
-    structure is validated (all-L, all-trans omega) first. ``constraints``: None or "HBonds";
-    ``SystemParams.from_openmm`` reads them. ``hydrogen_mass`` (daltons): hydrogen mass
-    repartitioning, OpenMM's ``createSystem(hydrogenMass=...)`` (mass moved from each hydrogen's heavy atom).
-    ``forcefield``: a key of ``FORCEFIELDS`` ("gb99dms", "ff14sbonlysc" or "ff14sb-obc1"). ``implicit_solvent_kappa``
-    (1/nm): Debye-Hueckel screening, None for the force field's default (0.7; none for "ff14sb-obc1").
-    ``com_restraint``: for two chains, ``add_com_restraint`` with ``com_r0_nm`` / ``com_k`` / ``com_r0_factor`` (no-op
-    for one chain). ``allow_cis_pro``: the structure check accepts a cis X-Pro omega (a minimized structure,
+    """``(system, topology, positions_nm)`` from a PDB: ``create_system`` of its topology (``system_options``: that
+    function's keywords, e.g. ``hydrogen_mass=3.0``, ``com_restraint=True``), after the starting structure is validated
+    (all-L, all-trans omega; ``allow_cis_pro``: a cis X-Pro omega is accepted, as in a minimized structure, see
     ``validate_native_geometry``).
     """
     from openmm import app, unit
@@ -295,25 +252,7 @@ def build_system(
     topology = pdb.getTopology()
     positions = np.array(pdb.getPositions(asNumpy=True).value_in_unit(unit.nanometer))
     validate_native_geometry(topology, positions, allow_cis_pro=allow_cis_pro)
-    system = create_system(
-        topology,
-        positions,
-        forcefield,
-        implicit_solvent_kappa=implicit_solvent_kappa,
-        constraints=constraints,
-        chirality_restraint=chirality_restraint,
-        chirality_tol_deg=chirality_tol_deg,
-        chirality_k_kcal=chirality_k_kcal,
-        omega_restraint=omega_restraint,
-        omega_tol_deg=omega_tol_deg,
-        omega_k_kcal=omega_k_kcal,
-        hydrogen_mass=hydrogen_mass,
-        com_restraint=com_restraint,
-        com_r0_nm=com_r0_nm,
-        com_k=com_k,
-        com_r0_factor=com_r0_factor,
-    )
-    return system, topology, positions
+    return create_system(topology, positions, forcefield, **system_options), topology, positions
 
 
 def create_system(
@@ -334,9 +273,20 @@ def create_system(
     com_k: float = 1000.0,
     com_r0_factor: float = COM_R0_FACTOR,
 ) -> openmm.System:
-    """``build_system``'s System of an OpenMM ``topology`` (e.g. one chain of a PDB, via ``app.Modeller``), without
-    its structure check (``validate_native_geometry``); ``positions_nm`` are read only by the chirality restraint's
-    own check of the native impropers. The arguments are ``build_system``'s.
+    """The OpenMM ``System`` replix simulates for ``topology`` (a PDB's, ``build_system``; or e.g. one chain of one,
+    via ``app.Modeller``): CutoffNonPeriodic with a 2 nm cutoff, implicit solvent, the chirality and omega restraints
+    on by default, no COM restraint unless asked for. No structure check (``validate_native_geometry``);
+    ``positions_nm`` are read only by the chirality restraint's own check of the native impropers.
+
+    ``forcefield``: a key of ``FORCEFIELDS`` ("gb99dms", "ff14sbonlysc" or "ff14sb-obc1"). ``implicit_solvent_kappa``
+    (1/nm): Debye-Hueckel screening, None for the force field's default (0.7; none for "ff14sb-obc1").
+    ``constraints``: None or "HBonds"; ``SystemParams.from_openmm`` reads them. ``hydrogen_mass`` (daltons): hydrogen
+    mass repartitioning, OpenMM's ``createSystem(hydrogenMass=...)`` (mass moved from each hydrogen's heavy atom).
+    ``com_restraint``: for two chains, ``add_com_restraint`` with ``com_r0_nm`` / ``com_k`` / ``com_r0_factor`` (no-op
+    for one chain).
+
+    Raises:
+        ValueError: an unknown ``forcefield`` or unsupported ``constraints``.
     """
     from openmm import app, unit
 

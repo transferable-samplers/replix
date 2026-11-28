@@ -1,5 +1,5 @@
 """Bonded terms: harmonic bonds, harmonic angles, periodic torsions and flat-bottom torsion restraints (the chirality
-and omega restraints of ``build``), as energy and analytic gradient of one conformation.
+and omega restraints of ``openmm_build``), as energy and analytic gradient of one conformation.
 
     make_bonded(spec, acc, esum) -> bonded(t, pos) -> (energy, gradient (n_atoms, 3))
         spec.bonded == "xla"     bonded_xla      per-term gradient rows, gathered per atom
@@ -19,14 +19,14 @@ its atoms, which is why the terms share one driver per backend instead of a file
   and sums along the row, so only one partial gradient per virtual row leaves the kernel, and a small gather table
   adds an atom's rows. No scatter, no atomics: deterministic. A bond is evaluated twice, an angle three times and a
   torsion quad four times, which costs little next to the memory traffic saved. Each term's energy is counted on its
-  first atom's slot. The periodic torsions of one quad (up to 11 terms in GB99dms / ff14SBonlysc, periodicities 1-5)
+  first atom's slot. The periodic torsions of one quad (up to 11 terms in GB99dms / ff14SBonlysc, periodicities 1-6)
   are folded into one Fourier series sum_n (c_n cos n phi + s_n sin n phi) + e0, evaluated from cos phi, sin phi by
   the angle-addition recurrence: no transcendental beyond sqrt (``atan2`` only for the restraint quads). Same energy
   and forces as the XLA path up to float32 rounding.
 
 Tables: ``bonded_parts`` (a system's or a chain's terms, unpadded; parts concatenate), ``bonded_tables`` (XLA, padded
 to a batch's sizes: padding terms are zero-force-constant copies of a real term, left out of the gather table) and,
-for Pallas, ``bonded_slots`` built from them (``stack_slots`` for a batch: the slot sizes depend on every system in it).
+for Pallas, ``bonded_slots`` built from them (padded to slot sizes that depend on every system of the batch).
 """
 
 from __future__ import annotations
@@ -559,14 +559,3 @@ def bonded_slots(t: dict, n_uq: int, sizes: dict | None = None, lists: tuple | N
     coef[2 * nmax + 1 :, n_uq:] = np.stack([f("r_t0"), f("r_tol"), f("r_k")])
     out["quad_p"] = pad(coef.T, NQ).T.astype(np.float32)
     return out
-
-
-def stack_slots(tables: list, n_uq: int, floor: dict | None = None) -> dict:
-    """``bonded_slots`` of several systems' ``bonded_tables`` padded to the batch's slot sizes (so they stack; at
-    least ``floor``'s), into each table's ``slots``; each system's slot lists computed once. Returns the slot sizes.
-    """
-    lists = [_slot_lists(t) for t in tables]
-    ss = {k: max([l[2][k] for l in lists] + [(floor or {}).get(k, 0)]) for k in lists[0][2]}
-    for t, l in zip(tables, lists, strict=False):
-        t["slots"] = bonded_slots(t, n_uq, ss, lists=l)
-    return ss

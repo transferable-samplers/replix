@@ -1,11 +1,11 @@
 """The potential energy and its analytic gradient in JAX: the force terms of OpenMM's GB99dms, ff14SBonlysc +
-implicit/gbn2 or amber14-all + implicit/obc1 System, plus generate_remd.py's chirality / omega restraints, checked
+implicit/gbn2 or amber14-all + implicit/obc1 System, plus the flat-bottom chirality / omega restraints, checked
 against OpenMM Reference.
 
     energy_and_grad = bonded (bonded.py: bonds, angles, torsions, restraints; XLA or Pallas)
                     + nonbonded (nonbonded.py: LJ, Coulomb, GB implicit solvent; dense XLA, unique-pair XLA or Pallas)
 
-(the flat-bottom COM restraint between the chains of a dimer is added by ``openmm_system``; the distance constraints
+(plus the flat-bottom COM restraint between the chains of a dimer, ``com_energy_and_grad``; the distance constraints
 are the integrator's, ``constraints.py``). Each term module has one handoff function (``make_bonded``,
 ``make_nonbonded``) choosing the implementation from the ``EnergySpec``, with the implementations side by side.
 
@@ -22,8 +22,8 @@ once per set of systems, and ``energy_and_grad_fn`` takes only those (``batch.pa
 force fields differ only in those scalars and per-atom parameters (GB99dms and ff14SBonlysc/GBn2) share a spec, so one
 batch.
 Units: nm, kJ/mol. Parameters come as the dict produced by ``openmm_system.extract_amber_params``; the batch builder
-(``system.batch``) turns systems into tables and ``simulation.dynamics`` builds the energy / force functions on them
-(``make_energy`` for one unpadded system).
+(``system.batch``) turns systems into tables. ``energy_and_grad_fn`` has two consumers: ``replix.potential`` (the
+energy / force functions of a batch) and the integrator (``simulation.dynamics``).
 """
 
 from __future__ import annotations
@@ -36,17 +36,15 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ..constants import PRECISIONS
 from .bonded import bonded_parts, bonded_sizes, bonded_tables, make_bonded
-from .nonbonded import (  # noqa: F401 (GHOST_OFFSET_RADIUS, ONE_4PI_EPS0 re-exported)
-    GHOST_OFFSET_RADIUS,
-    ONE_4PI_EPS0,
+from .nonbonded import (
     make_nonbonded,
     nonbonded_atom_tables,
     nonbonded_pair_tables,
     nonbonded_parts,
     nonbonded_sizes,
 )
-from .util import PRECISIONS
 
 
 @dataclass(frozen=True)
@@ -158,10 +156,11 @@ def atom_to_pair_tables(spec: EnergySpec, t: dict) -> dict:
     return out
 
 
-def energy_and_grad_fn(spec: EnergySpec) -> Callable[[dict, jax.Array], tuple[jax.Array, jax.Array]]:
+def energy_and_grad_fn(spec: EnergySpec, com: bool = False) -> Callable[[dict, jax.Array], tuple[jax.Array, jax.Array]]:
     """``f(pair tables, pos[n_atoms, 3]) -> (energy, dE/dpos)`` for one conformation, tables from
     ``atom_to_pair_tables`` of one system's ``energy_tables`` (or one row of a batch's): the bonded and
-    the nonbonded terms, each through the implementation ``spec`` names. Per-atom tables raise (at trace time).
+    the nonbonded terms, each through the implementation ``spec`` names, and with ``com`` the two-chain COM restraint of
+    ``tables["com"]`` (a ``BatchSpec``'s ``com``). Per-atom tables raise (at trace time).
     """
     jd, acc = (jnp.dtype(d) for d in PRECISIONS[spec.dtype])
     esum = lambda a: a.astype(acc).sum()  # energy reductions only; the force path stays in jd
@@ -174,10 +173,13 @@ def energy_and_grad_fn(spec: EnergySpec) -> Callable[[dict, jax.Array], tuple[ja
         pos = pos.astype(jd)
         e_b, g_b = bonded(t, pos)
         e_p, g_p = pairs(t, pos)
-        e = e_b + e_p
-        return jnp.where(jnp.isfinite(e), e, jnp.inf), g_b + g_p
+        e, g = e_b + e_p, g_b + g_p
+        e = jnp.where(jnp.isfinite(e), e, jnp.inf)
+        if com:
+            e_c, g_c = com_energy_and_grad(t["com"], pos)
+            e, g = e + e_c.astype(e.dtype), g + g_c.astype(g.dtype)
+        return e, g
 
-    energy_and_grad.bonded, energy_and_grad.pairs = bonded, pairs  # exposed for profiling
     return energy_and_grad
 
 
@@ -187,24 +189,11 @@ def com_energy_and_grad(com: dict[str, jax.Array], pos: jax.Array) -> tuple[jax.
     """
     wa, wb = (com[k].astype(pos.dtype) for k in ("wa", "wb"))
     d = (wb[:, None] * pos).sum(0) - (wa[:, None] * pos).sum(0)
-    r = jnp.sqrt((d * d).sum())
+    r2 = (d * d).sum()
+    # a system without the restraint in a batch that has one: zero weights, r = 0 (the inner where keeps the square
+    # root's derivative finite there, for second derivatives of the energy)
+    r = jnp.where(r2 > 0, jnp.sqrt(jnp.where(r2 > 0, r2, 1.0)), 0.0)
     excess = jnp.maximum(0.0, r - com["r0"].astype(pos.dtype))
     k = com["k"].astype(pos.dtype)
     f = (k * excess / jnp.maximum(r, 1e-12)) * d  # dE/d(COM_B - COM_A)
     return 0.5 * k * excess**2, (wb - wa)[:, None] * f[None, :]
-
-
-def with_com_restraint(
-    eg: Callable[[dict, jax.Array], tuple[jax.Array, jax.Array]],
-) -> Callable[[dict, jax.Array], tuple[jax.Array, jax.Array]]:
-    """``eg(tables, pos)`` plus the COM restraint of ``tables["com"]`` (the rest of the tables go to ``eg``)."""
-
-    def f(tables: dict, pos: jax.Array) -> tuple[jax.Array, jax.Array]:
-        e, g = eg({k: v for k, v in tables.items() if k != "com"}, pos)
-        ec, gc = com_energy_and_grad(tables["com"], pos)
-        return e + ec.astype(e.dtype), g + gc.astype(g.dtype)
-
-    for attr in ("bonded", "pairs"):
-        if hasattr(eg, attr):
-            setattr(f, attr, getattr(eg, attr))
-    return f

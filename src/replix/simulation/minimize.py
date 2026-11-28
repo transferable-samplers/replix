@@ -1,18 +1,24 @@
 """Energy minimization of starting structures for MD / REMD (which have no minimizer of their own).
 
-``minimize_energy`` is an L-BFGS that stops when the RMS force component is <= ``tolerance`` kJ/mol/nm, like
-OpenMM's LocalEnergyMinimizer, optionally followed by a SHAKE projection
-onto distance constraints. ``minimize_with_constraints`` is the version to use for an ``HBonds`` system.
+``minimize_with_constraints`` minimizes the systems of a batch with the batch's float64 energy / force function, holding
+the constrained bonds of an ``HBonds`` system. Underneath, ``minimize_energy`` is an L-BFGS that stops when the RMS
+force component is <= ``tolerance`` kJ/mol/nm, like OpenMM's LocalEnergyMinimizer, optionally followed by a SHAKE
+projection onto distance constraints (``shake_positions``).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 from jax.typing import ArrayLike
+
+from ..system.batch import n_systems
+
+if TYPE_CHECKING:
+    from ..system.params import SystemParams
 
 
 def shake_positions(
@@ -48,7 +54,7 @@ def shake_positions(
 
 def minimize_energy(  # noqa: C901
     x0: np.ndarray,
-    get_force_and_energy: Callable[[np.ndarray], tuple[ArrayLike, float]],
+    get_energy_and_force: Callable[[np.ndarray], tuple[float, ArrayLike]],
     tolerance: float = 1.0,
     max_iterations: int = 0,
     constraints: tuple[ArrayLike, ArrayLike] | None = None,
@@ -58,13 +64,13 @@ def minimize_energy(  # noqa: C901
 ) -> np.ndarray:
     """L-BFGS on the potential until the RMS force component <= ``tolerance`` (kJ/mol/nm).
 
-    ``get_force_and_energy(x) -> (forces kJ/mol/nm, energy kJ/mol)``; ``constraints``: optional
+    ``get_energy_and_force(x) -> (energy kJ/mol, forces kJ/mol/nm)``; ``constraints``: optional
     (pairs, distances), applied by SHAKE at the end (needs ``inv_mass``).
     """
     shape = x0.shape
 
     def f_and_g(flat: np.ndarray) -> tuple[float, np.ndarray]:
-        forces, energy = get_force_and_energy(flat.reshape(shape))
+        energy, forces = get_energy_and_force(flat.reshape(shape))
         return float(energy), -np.asarray(forces, dtype=float).reshape(-1)
 
     x = np.asarray(x0, dtype=float).reshape(-1).copy()
@@ -120,43 +126,85 @@ def minimize_energy(  # noqa: C901
     return x
 
 
+def _constraint_penalty(
+    x: np.ndarray, ci: np.ndarray, cj: np.ndarray, d0: np.ndarray, k: float
+) -> tuple[float, np.ndarray]:
+    """(energy, forces) of the harmonic penalty 0.5 k (|x_i - x_j| - d0)^2 summed over the pairs (ci, cj)."""
+    r = x[ci] - x[cj]
+    d = np.sqrt((r * r).sum(1))
+    pull = (k * (d - d0) / d)[:, None] * r  # dE/dx_i = -dE/dx_j
+    forces = np.zeros_like(x)
+    np.subtract.at(forces, ci, pull)
+    np.add.at(forces, cj, pull)
+    return 0.5 * k * float(((d - d0) ** 2).sum()), forces
+
+
 def minimize_with_constraints(
-    x0: ArrayLike,
-    energy_and_grad64: Callable[[jax.Array], tuple[jax.Array, jax.Array]],
-    pairs: ArrayLike,
-    distances: ArrayLike,
-    inv_mass: np.ndarray,
+    energy_and_force_fn: Callable[[dict, ArrayLike], tuple[jax.Array, jax.Array]],
+    tables: dict,
+    params: Sequence[SystemParams],
+    positions: Sequence[ArrayLike],
     k: float = 3.0e5,
     tolerance: float = 1.0,
-) -> np.ndarray:
-    """Minimize a constrained system the way OpenMM's LocalEnergyMinimizer does in spirit: the constrained bonds
-    have no energy term in an HBonds system, so a bare minimization lets the hydrogens wander (they also have no
-    LJ radius) and the SHAKE projection afterwards leaves a strained, exploding structure. Here a harmonic penalty
-    0.5*k*(|r|-d0)^2 (k ~ an X-H bond, kJ/mol/nm^2) holds every constrained distance during L-BFGS, then the
-    result is projected onto the constraints exactly. ``energy_and_grad64``: float64 (energy, grad) function,
-    e.g. ``make_energy(system, "float64")``; needs ``jax_enable_x64``.
+) -> list[np.ndarray]:
+    """Minimized structures (unpadded, (n_atoms_i, 3) nm, float64) of the systems of ``tables``, satisfying their
+    distance constraints: starting structures for MD / REMD.
+
+        spec64 = make_spec(systems, "float64")
+        tables64 = pair_tables(spec64, make_atom_tables(spec64, systems))
+        x_min = minimize_with_constraints(make_energy_and_force_fn(spec64), tables64, params, positions)
+
+    ``energy_and_force_fn``: ``potential.make_energy_and_force_fn`` of a "float64" spec, with ``tables`` made for it;
+    ``params`` / ``positions``: the ``SystemParams`` and starting structure (n_atoms_i, 3) of each system of the
+    tables, in their order. The systems are minimized one after another through the same compiled function.
+
+    The way OpenMM's LocalEnergyMinimizer does it in spirit: the constrained bonds have no energy term in an HBonds
+    system, so a bare minimization lets the hydrogens wander (they also have no LJ radius) and the SHAKE projection
+    afterwards leaves a strained, exploding structure. Here a harmonic penalty 0.5 k (|r| - d0)^2 (``k`` ~ an X-H
+    bond, kJ/mol/nm^2) holds every constrained distance during L-BFGS (to an RMS force of ``tolerance`` kJ/mol/nm),
+    then the result is projected onto the constraints exactly. A system without constraints is minimized as it is.
+
+    Raises:
+        ValueError: ``params`` / ``positions`` are not one per system of ``tables``, a structure has the wrong shape,
+            or the forces are not float64.
     """
-    pairs = np.asarray(pairs, int).reshape(-1, 2)
-    d0 = jnp.asarray(distances, jnp.float64)
-    ci, cj = jnp.asarray(pairs[:, 0]), jnp.asarray(pairs[:, 1])
+    n_atoms = tables["dyn"]["mob"].shape[1]
+    if not len(params) == len(positions) == n_systems(tables):
+        raise ValueError(
+            f"expected one SystemParams and one structure per system of the tables ({n_systems(tables)}), got "
+            f"{len(params)} and {len(positions)}"
+        )
+    minimized = []
+    for s, (p, x0) in enumerate(zip(params, positions, strict=True)):
+        x0 = np.asarray(x0, float)
+        if x0.shape != (p.n_atoms, 3):
+            raise ValueError(f"positions[{s}]: expected ({p.n_atoms}, 3), got {x0.shape}")
+        system = jax.tree.map(lambda a: a[s : s + 1], tables)  # noqa: B023 (used within this iteration)
+        constraints = None
+        if p.constraints is not None and len(p.constraints[0]):
+            pairs = np.asarray(p.constraints[0], int).reshape(-1, 2)
+            constraints = (pairs, np.asarray(p.constraints[1], float).reshape(-1))
+        padded = np.zeros((1, n_atoms, 3))
 
-    def penalty(x: jax.Array) -> jax.Array:
-        r = x[ci] - x[cj]
-        return 0.5 * k * ((jnp.sqrt((r * r).sum(1)) - d0) ** 2).sum()
+        def energy_and_force(x: np.ndarray) -> tuple[float, np.ndarray]:
+            padded[0, : len(x)] = x  # noqa: B023
+            energy, forces = energy_and_force_fn(system, padded)  # noqa: B023
+            if forces.dtype != np.float64:
+                raise ValueError(f"forces in {forces.dtype}: minimize with the functions of a 'float64' spec")
+            energy, forces = float(energy[0]), np.asarray(forces[0, : len(x)])
+            if constraints is not None:  # noqa: B023
+                penalty, pull = _constraint_penalty(x, *constraints[0].T, constraints[1], k)  # noqa: B023
+                energy, forces = energy + penalty, forces + pull
+            return energy, forces
 
-    pen_vg = jax.jit(jax.value_and_grad(penalty))
-    eg = jax.jit(energy_and_grad64)
-
-    def force_and_energy(x: np.ndarray) -> tuple[np.ndarray, float]:
-        x = jnp.asarray(x, jnp.float64)
-        e, g = eg(x)
-        pe, pg = pen_vg(x)
-        return -np.asarray(g + pg), float(e + pe)
-
-    return minimize_energy(
-        np.asarray(x0, float),
-        force_and_energy,
-        tolerance=tolerance,
-        constraints=(pairs, np.asarray(distances)),
-        inv_mass=inv_mass,
-    )
+        masses = np.asarray(p.masses, float)
+        minimized.append(
+            minimize_energy(
+                x0,
+                energy_and_force,
+                tolerance=tolerance,
+                constraints=constraints,
+                inv_mass=np.where(masses > 0, 1.0 / np.where(masses > 0, masses, 1.0), 0.0),
+            )
+        )
+    return minimized

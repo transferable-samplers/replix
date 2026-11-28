@@ -4,6 +4,7 @@
 1. The package imports and builds both example systems (a capped monomer and a two-chain dimer with its COM restraint)
    for every force field.
 2. Energies and forces of the padded batch equal OpenMM's (Reference platform), for both XLA pair implementations.
+3. ``jax.grad`` of the energy equals minus the forces, in "float64" and "mixed" precision.
 """
 
 import sys
@@ -13,6 +14,7 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 
+import jax.numpy as jnp
 import numpy as np
 
 import replix as rx
@@ -53,12 +55,21 @@ for ff in rx.FORCEFIELDS:
         spec = rx.make_spec(systems, "float64", pair_mode)
         tables = rx.pair_tables(spec, rx.make_atom_tables(spec, systems))
         x = rx.pad_positions(x0, spec.n_atoms)
-        e, f = (np.asarray(a) for a in rx.make_force_fn(spec)(tables, x))
+        e, f = (np.asarray(a) for a in rx.make_energy_and_force_fn(spec)(tables, x))
         err_e = max(abs(e[i] - eo) / max(1.0, abs(eo)) for i, (eo, _) in enumerate(reference))
         err_f = max(np.abs(f[i, : len(fo)] - fo).max() / np.abs(fo).max() for i, (_, fo) in enumerate(reference))
         check(f"{ff} {pair_mode}: energies vs OpenMM Reference", err_e < 1e-6, f"rel {err_e:.1e}")
         check(f"{ff} {pair_mode}: forces vs OpenMM Reference", err_f < 1e-5, f"rel {err_f:.1e}")
         check(f"{ff} {pair_mode}: no force on padding atoms", bool(np.all(f[0, params[0].n_atoms :] == 0)))
+        for dtype in ("float64", "mixed"):
+            spec_d = rx.make_spec(systems, dtype, pair_mode)
+            tables_d = rx.pair_tables(spec_d, rx.make_atom_tables(spec_d, systems))
+            energy, force = rx.make_energy_fn(spec_d), rx.make_force_fn(spec_d)
+            grad = np.asarray(jax.grad(lambda y: energy(tables_d, y).sum())(jnp.asarray(x)))  # noqa: B023
+            check(
+                f"{ff} {pair_mode} {dtype}: jax.grad of the energy == -forces",
+                np.array_equal(grad, -np.asarray(force(tables_d, x))),
+            )
 
 print("\nALL PASSED" if not failed else f"\nFAILED: {failed}")
 sys.exit(1 if failed else 0)

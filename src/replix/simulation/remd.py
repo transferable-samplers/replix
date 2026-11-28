@@ -19,7 +19,8 @@ and its own temperature ladder and root key; the replicas of all runs are concat
    potentials, neighbour accepted / proposed every iteration, frames (float32) every ``swaps_per_frame`` iterations
    (``make_remd``'s ``steps_per_frame / steps_per_swap``).
 
-The warmup runs propagate -> energies -> mix instead, on the WARMUP streams, recording nothing.
+A warmup call (``run(..., warmup=True)``) runs propagate -> energies -> mix instead, on the WARMUP streams with their
+own counter, recording nothing.
 
 Static: the layout (ladder lengths, which system each run simulates), the swap interval and the integrator's
 settings. Arguments: the tables, the ladders' temperatures, the root keys and the state.
@@ -28,14 +29,17 @@ settings. Arguments: the tables, the ladders' temperatures, the root keys and th
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..system.batch import KB, BatchSpec, n_systems, pad_positions
-from .dynamics import Propagator, make_propagator, place_ghosts
+from ..constants import KB
+from ..kernels.energy import check_x64
+from ..system.batch import BatchSpec, n_systems, pad_positions, place_ghosts
+from .dynamics import Propagator, make_propagator
 from .streams import PRODUCTION, PROPAGATE, SWAP, VELOCITY, WARMUP, keyed_draws
 
 if TYPE_CHECKING:
@@ -61,7 +65,8 @@ class Layout:
     def __init__(self, sizes: Iterable[int], system_of_run: Iterable[int]) -> None:
         self.sizes = [int(n) for n in sizes]
         self.system_of_run = [int(s) for s in system_of_run]
-        assert len(self.sizes) == len(self.system_of_run)
+        if len(self.sizes) != len(self.system_of_run):
+            raise ValueError(f"system_of_run: expected one per run ({len(self.sizes)}), got {self.system_of_run}")
         self.n_runs = len(self.sizes)
         offsets = np.concatenate([[0], np.cumsum(self.sizes)])
         self.slices = [slice(int(a), int(b)) for a, b in zip(offsets[:-1], offsets[1:], strict=False)]
@@ -81,12 +86,14 @@ class Layout:
         replica holds (n_total,): within a run, the sorted temperatures are the ladder and a replica's rank its rung.
         """
         t = np.asarray(temperatures, float)
-        assert t.shape == (self.n_total,), (t.shape, self.n_total)
+        if t.shape != (self.n_total,):
+            raise ValueError(f"temperatures: expected one per replica ({self.n_total}), got shape {t.shape}")
         ladders, states = [], np.empty(self.n_total, np.int32)
-        for sl in self.slices:
+        for k, sl in enumerate(self.slices):
             order = np.argsort(t[sl], kind="stable")
             ladder = t[sl][order]
-            assert np.all(np.diff(ladder) > 0), "the replicas of a run must hold distinct temperatures"
+            if not np.all(np.diff(ladder) > 0):
+                raise ValueError(f"run {k}: its replicas must hold distinct temperatures, got {ladder}")
             ladders.append(ladder)
             states[sl.start + order] = np.arange(len(order))
         return ladders, states
@@ -126,15 +133,17 @@ def make_block(
     swaps_per_frame: int,
     n_restart_attempts: int = 4,
     rescale_velocities_on_swap: bool = True,
+    record_velocities: bool = True,
 ) -> Callable[..., Any]:
     """``block(A, x, v, U, states, odd, it0, frame0, *, n_iter, n_frames, warmup=False) -> (carry, ys)``, jitted.
 
-    ``A``: ``layout.arrays(ladders, keys)`` plus ``params`` (the tables) and ``max_violation`` (inf: no blow-up
+    ``A``: ``layout.arrays(ladders, keys)`` plus ``tables`` and ``max_violation`` (inf: no blow-up
     check); x, v: (n_total, n_atoms, 3); U: (n_total,) float64 potentials at x; states: (n_total,) int32 state held
     by each replica; odd: DEO parity of the next sweep.
     ``warmup``: propagate -> energies -> mix on the WARMUP streams, counter it0 + i, nothing recorded; otherwise
     mix -> propagate -> energies -> record, counter it0 + 1 + i. ``n_frames``: the frame buffer size (a cap that
-    depends on n_iter only, so every full block reuses one compile; frame0 indexes the first).
+    depends on n_iter only, so every full block reuses one compile; frame0 indexes the first). The carry holds the
+    position frames ``fx`` and, with ``record_velocities``, the velocity frames ``fv``.
     """
     n_total = layout.n_total
     group_n = [n for n, _ in layout.size_groups]
@@ -211,7 +220,7 @@ def make_block(
             return out
 
         def run(attempt: jax.Array) -> tuple[jax.Array, ...]:
-            x1, v1, u1, w1 = prop.run(A["params"], x, v, temps, keys(attempt), layout.system_index, int(steps_per_swap))
+            x1, v1, u1, w1 = prop.run(A["tables"], x, v, temps, keys(attempt), layout.system_index, int(steps_per_swap))
             ok = jnp.isfinite(u1) & jnp.all(jnp.isfinite(x1), axis=(1, 2))
             return x1, v1, u1, w1, ok
 
@@ -286,7 +295,7 @@ def make_block(
             states=states,
             odd=odd,
             fx=frames,
-            fv=frames,
+            **({"fv": frames} if record_velocities else {}),
             events=jnp.zeros((MAX_NAN_EVENTS, 6), jnp.int32),
             n_events=jnp.int32(0),
             fatal=jnp.bool_(False),
@@ -377,7 +386,7 @@ def make_block(
             if n_frames:
                 slot = jnp.clip(it // ci - frame0, 0, n_frames - 1)
                 store = it % ci == 0
-                for key, a in (("fx", x), ("fv", v)):
+                for key, a in (("fx", x), ("fv", v)) if record_velocities else (("fx", x),):
                     c[key] = c[key].at[slot].set(jnp.where(store, a.astype(jnp.float32), c[key][slot]))
             ys = dict(states=states.astype(jnp.int16), U=U, acc=tuple(acc), prop=tuple(prop_))
             return c, ys
@@ -454,11 +463,23 @@ class REMDState(NamedTuple):
     odd: Any
 
 
+@dataclass(frozen=True, eq=False)
 class REMD:
-    """``make_remd``'s functions; see there."""
+    """``make_remd``'s functions and settings; see there, and each function's own docstring."""
 
-    def __init__(self, **kw: Any) -> None:
-        self.__dict__.update(kw)
+    init: Callable[..., REMDState]
+    run: Callable[..., tuple[REMDState, dict]]
+    energies: Callable[[dict, REMDState], jax.Array]
+    demultiplex: Callable[[dict], list[tuple[np.ndarray, np.ndarray | None]]]
+    rungs: Callable[[REMDState], tuple[list[np.ndarray], np.ndarray]]
+    layout_for: Callable[[dict], Layout]
+    propagator: Propagator
+    spec: BatchSpec
+    sizes: tuple[int, ...]
+    n_steps: int
+    steps_per_swap: int
+    steps_per_frame: int | None
+    record_velocities: bool
 
 
 def make_remd(
@@ -473,6 +494,7 @@ def make_remd(
     timestep_cutoff_k: float | Sequence[float] | None = None,
     system_of_run: Iterable[int] | None = None,
     rescale_velocities_on_swap: bool = True,
+    record_velocities: bool = True,
     n_restart_attempts: int = 4,
     max_constraint_violation: float | None = 1e-2,
     remove_com_motion: bool = True,
@@ -485,45 +507,37 @@ def make_remd(
         remd = make_remd(spec, n_states=[8, 8], timestep_fs=4.0, n_steps=125_000, steps_per_swap=125,
                          steps_per_frame=250)
         state = remd.init(tables, positions, temperatures, keys)   # velocities=None: Maxwell-Boltzmann
-        state, _ = remd.warmup(tables, state, 12_500)              # optional: nothing recorded
+        state, _ = remd.run(tables, state, 12_500, warmup=True)    # optional: nothing recorded
         state, records = remd.run(tables, state)                   # 125_000 steps, a swap attempt every 125
 
     The same shape as ``md.make_md``, which is this without swaps. Counts are in integration steps: a swap is attempted
     before every ``steps_per_swap`` steps (an "iteration": ``state.iteration`` counts them), which must divide
-    ``n_steps``; ``run(tables, state, n_steps)`` / ``warmup(tables, state, n_steps)`` take another count for one call
-    (compiled once per distinct value).
+    ``n_steps``; ``run(tables, state, n_steps)`` takes another count for one call (compiled once per distinct value).
 
     One ``run`` call is one jitted loop on the device (``make_block``): the swaps, the propagation and the recording
     all stay there, into buffers allocated before the loop (per iteration: the rungs, potentials and swap outcomes; a
-    frame buffer of positions and velocities sized for the call's frames), copied to the host once, when the call
-    ends. ``steps_per_frame`` (a multiple of ``steps_per_swap``; None: no frames) sets how often a frame is stored;
-    the frame buffer is float32 and grows with ``n_steps / steps_per_frame``: that is the device memory a call needs.
+    frame buffer of positions and, with ``record_velocities``, velocities sized for the call's frames), copied to the
+    host once, when the call ends. ``steps_per_frame`` (a multiple of ``steps_per_swap``; None: no frames) sets how
+    often a frame is stored; the frame buffer is float32 and grows with ``n_steps / steps_per_frame``: that is the
+    device memory a call needs.
 
     n_states: replicas (rungs) per run; run k simulates system ``system_of_run[k]`` of the tables (default: system
-    k, or the only system). ``temperatures``: the temperature each replica starts at, per run (n_states_k,) or flat
-    (n_replicas_total,), K; a run's ladder is the sorted temperatures of its replicas (distinct), so the usual start
-    is each run's ladder in rung order. They are arguments: new ladders of the same lengths reuse the compiled
-    block. Each replica's timestep follows the temperature it currently holds (``hot_timestep_fs`` /
-    ``timestep_cutoff_k`` tiers, see ``dynamics.make_propagator``). ``keys``: one root key per run ((n_runs, 2);
-    ``streams.run_key(seed, name)``), or one key for all (folded with the run index).
+    k, or the only system). Each replica's timestep follows the temperature it currently holds (``hot_timestep_fs`` /
+    ``timestep_cutoff_k`` tiers, see ``dynamics.make_propagator``, whose other integrator keywords these are too).
+    ``friction``: 1/ps.
 
-    ``positions`` (and ``velocities`` if given): per run (n_states_k, n_atoms_k, 3) in rung order, unpadded, or one
-    padded array (n_replicas_total, n_atoms, 3); padding atoms are moved to the ghost positions
-    (``dynamics.place_ghosts``), whatever they hold. The structures must satisfy the systems' distance constraints.
-    ``remd.layout_for(tables)[0]`` (``Layout``) says where each run's replicas sit on the flat replica axis.
+    The state (``REMDState``) is a value: ``run`` returns a new one and leaves its argument as it was. A replica
+    still NaN after ``n_restart_attempts`` retries raises ``SimulationNaNError``; one that violates its constraints by
+    more than ``max_constraint_violation`` (relative), ``SimulationBlowUpError``; nothing of such a call is kept.
 
-    ``records`` (host arrays, n = iterations of the call): ``states`` (n, n_replicas_total) rung held by each replica;
-    ``potential`` (n, n_replicas_total) kJ/mol; ``accepted`` / ``proposed``: per run (n, n_states_k - 1) neighbour
-    swaps; ``frame_iterations`` and ``positions`` / ``velocities`` (n_frames, n_replicas_total, n_atoms, 3) float32
-    in replica order; ``nan_events`` (phase, counter, run, replica, state, attempt) per NaN retry.
-    ``remd.demultiplex(records)`` sorts the frames by rung, per run. A replica still NaN after ``n_restart_attempts``
-    retries raises ``SimulationNaNError``; one that violates its constraints by more than
-    ``max_constraint_violation`` (relative), ``SimulationBlowUpError``.
-
-    The state is a value: ``run`` returns a new one and leaves its argument as it was. ``remd.rungs(state)``: per run
-    its ladder, and the rung each replica holds.
+    Raises:
+        ValueError: ``steps_per_swap`` does not divide ``n_steps`` or ``steps_per_frame``, ``system_of_run`` is not
+            one system per run, or ``jax_enable_x64`` is off (the swap criterion uses float64 potentials).
     """
-    sizes = [int(n) for n in np.atleast_1d(n_states)]
+    sizes = tuple(int(n) for n in np.atleast_1d(n_states))
+    if not jax.config.jax_enable_x64:
+        raise ValueError("make_remd needs float64 potentials: jax.config.update('jax_enable_x64', True)")
+    check_x64(spec.dtype)
     prop = make_propagator(
         spec,
         timestep_fs,
@@ -535,37 +549,57 @@ def make_remd(
         max_constraint_iterations,
         constraint_sweeps,
     )
-    assert jax.config.jax_enable_x64, "make_remd needs jax_enable_x64 (float64 potentials for the swap criterion)"
     sd = prop.state_dtype
     steps_per_swap, default_steps = int(steps_per_swap), int(n_steps)
-    if steps_per_frame is not None:
-        assert steps_per_frame > 0 and steps_per_frame % steps_per_swap == 0, (
-            "steps_per_frame must be a multiple of steps_per_swap"
+    if steps_per_swap <= 0:
+        raise ValueError(f"steps_per_swap: expected a positive number of steps, got {steps_per_swap}")
+    if steps_per_frame is not None and (steps_per_frame <= 0 or steps_per_frame % steps_per_swap):
+        raise ValueError(
+            f"steps_per_frame ({steps_per_frame}): expected a multiple of {steps_per_swap} (steps_per_swap)"
         )
     ci = 1 if steps_per_frame is None else int(steps_per_frame) // steps_per_swap  # swap intervals per frame
+    if system_of_run is not None:
+        system_of_run = [int(s) for s in system_of_run]
+        if len(system_of_run) != len(sizes):
+            raise ValueError(f"system_of_run: expected one system per run ({len(sizes)}), got {system_of_run}")
 
     def n_swaps_of(n_steps: int | None) -> int:
         n_steps = default_steps if n_steps is None else int(n_steps)
-        assert n_steps % steps_per_swap == 0, f"steps_per_swap ({steps_per_swap}) must divide n_steps ({n_steps})"
+        if n_steps < 0 or n_steps % steps_per_swap:
+            raise ValueError(f"n_steps ({n_steps}): expected a multiple of steps_per_swap ({steps_per_swap})")
         return n_steps // steps_per_swap
 
-    layouts = {}
+    n_swaps_of(default_steps)
+    blocks = {}
 
-    def layout_for(
-        tables: dict,
-    ) -> tuple[Layout, Callable[..., Any]]:  # the default system_of_run depends on how many systems the tables hold
+    def block_for(tables: dict) -> tuple[Layout, Callable[..., Any]]:
+        # the default system_of_run depends on how many systems the tables hold
         s = n_systems(tables)
-        if s not in layouts:
-            sor = system_of_run if system_of_run is not None else (range(len(sizes)) if s > 1 else [0] * len(sizes))
-            lay = Layout(sizes, sor)
-            assert max(lay.system_of_run) < s
-            layouts[s] = lay, make_block(prop, lay, steps_per_swap, ci, n_restart_attempts, rescale_velocities_on_swap)
-        return layouts[s]
+        if s not in blocks:
+            runs = system_of_run if system_of_run is not None else (range(len(sizes)) if s > 1 else [0] * len(sizes))
+            lay = Layout(sizes, runs)
+            if not 0 <= min(lay.system_of_run) <= max(lay.system_of_run) < s:
+                raise ValueError(f"runs of systems {lay.system_of_run}, but the tables hold {s} systems")
+            blocks[s] = (
+                lay,
+                make_block(
+                    prop, lay, steps_per_swap, ci, n_restart_attempts, rescale_velocities_on_swap, record_velocities
+                ),
+            )
+        return blocks[s]
+
+    def layout_for(tables: dict) -> Layout:
+        """Where each run's replicas sit on the flat replica axis for ``tables`` (``Layout``: ``slices[k]`` run k's
+        replicas, ``system_index`` each replica's system).
+        """
+        return block_for(tables)[0]
 
     sizes_layout = Layout(sizes, [0] * len(sizes))  # slices only (the same for any system_of_run)
 
     def rungs(state: REMDState) -> tuple[list[np.ndarray], np.ndarray]:
-        """(per run its ladder, the rung each replica holds (n_replicas_total,))."""
+        """(per run its ladder (K, ascending), the rung each replica holds (n_replicas_total,)), from the
+        temperatures the replicas hold.
+        """
         return sizes_layout.rungs(state.temperatures)
 
     def init(
@@ -573,19 +607,48 @@ def make_remd(
         positions: ArrayLike | Sequence[ArrayLike],
         temperatures: ArrayLike | Sequence[ArrayLike],
         keys: ArrayLike,
-        velocities: ArrayLike | Sequence[np.ndarray] | None = None,
+        velocities: ArrayLike | Sequence[ArrayLike] | None = None,
     ) -> REMDState:
+        """The starting state.
+
+        positions (and velocities if given; None: Maxwell-Boltzmann at each replica's temperature): per run
+        (n_states_k, n_atoms_k, 3) in replica order, unpadded, or one padded array (n_replicas_total, n_atoms, 3);
+        padding atoms are moved to the ghost positions (``batch.place_ghosts``), whatever they hold. The structures
+        must satisfy the systems' distance constraints (``minimize_with_constraints``).
+        temperatures: K, the temperature each replica starts at, per run (n_states_k,) or flat (n_replicas_total,);
+        a run's ladder is the sorted temperatures of its replicas (distinct), so the usual start is each run's
+        ladder in rung order. New ladders of the same lengths reuse the compiled functions.
+        keys: one root key per run, (n_runs, 2) (``streams.run_key(seed, name)``, or ``jax.random.split``).
+
+        Raises:
+            ValueError: an argument does not have the shape above, or a run's temperatures are not distinct.
+            SimulationNaNError: a starting structure has a non-finite energy.
+        """
+        lay, _ = block_for(tables)
         keys = np.asarray(keys)
-        lay, _ = layout_for(tables)
+        if keys.shape != (lay.n_runs, 2):
+            raise ValueError(
+                f"keys: expected one root key per run, shape ({lay.n_runs}, 2), got {keys.shape} "
+                "(jax.random.split(key, n_runs), or run_key(seed, name) per run)"
+            )
+        if not isinstance(temperatures, (list, tuple)) and np.ndim(temperatures) == 0:
+            raise ValueError("temperatures: expected one per replica, per run (n_states_k,) or flat, got a scalar")
         temps = np.concatenate([np.ravel(np.asarray(t, float)) for t in temperatures])
-        ladders, states = lay.rungs(temps)
-        if keys.ndim == 1:
-            keys = np.stack([np.asarray(jax.random.fold_in(keys, k)) for k in range(lay.n_runs)])
-        if isinstance(positions, (list, tuple)):
-            positions = np.concatenate([pad_positions([p], spec.n_atoms)[0] for p in positions])  # n_states_k vary
-        positions = np.asarray(positions)
-        assert positions.shape == (lay.n_total, spec.n_atoms, 3), (positions.shape, (lay.n_total, spec.n_atoms, 3))
-        x = place_ghosts(jnp.asarray(positions, sd), np.asarray(tables["dyn"]["n_real"])[lay.system_index])
+        ladders, _ = lay.rungs(temps)
+
+        def flat(arrays: ArrayLike | Sequence[ArrayLike], name: str) -> np.ndarray:  # padded, replica order
+            if isinstance(arrays, (list, tuple)):  # per run, unpadded: n_states_k and n_atoms_k vary
+                arrays = np.concatenate([pad_positions([np.asarray(a)], spec.n_atoms)[0] for a in arrays])
+            arrays = np.asarray(arrays)
+            if arrays.shape != (lay.n_total, spec.n_atoms, 3):
+                raise ValueError(
+                    f"{name}: expected ({lay.n_total}, {spec.n_atoms}, 3) padded, or per run (n_states_k, n_atoms_k, "
+                    f"3) for runs of {list(sizes)} replicas, got {arrays.shape}"
+                )
+            return arrays
+
+        n_real = np.asarray(tables["dyn"]["n_real"])[lay.system_index]
+        x = place_ghosts(jnp.asarray(flat(positions, "positions"), sd), n_real)
         A = lay.arrays(ladders, keys)
         if velocities is None:
             vkeys = np.zeros((lay.n_total, 2), np.uint32)
@@ -595,14 +658,7 @@ def make_remd(
                 )
             v = prop.velocities(tables, vkeys, temps, lay.system_index)
         else:
-            if isinstance(velocities, (list, tuple)):  # per run, unpadded: padding atoms at rest
-                velocities = np.concatenate(
-                    [
-                        np.concatenate([np.asarray(w), np.zeros(w.shape[:-2] + (spec.n_atoms - w.shape[-2], 3))], -2)
-                        for w in velocities
-                    ]
-                )
-            v = jnp.asarray(velocities, sd)
+            v = jnp.asarray(flat(velocities, "velocities"), sd)  # padding atoms at rest
         U = prop.energies(tables, x, lay.system_index).astype(jnp.float64)
         if not bool(jnp.all(jnp.isfinite(U))):
             raise SimulationNaNError("non-finite energy of a starting structure")
@@ -610,22 +666,39 @@ def make_remd(
 
     def energies(tables: dict, state: REMDState) -> jax.Array:
         """The potentials (n_replicas_total,) float64 at the state's positions, from an energy call of their own
-        (``state.potential`` is the one the last propagation returned).
+        (``state.potential`` is the one the last propagation returned; the two agree to the rounding of the force
+        terms' precision).
         """
-        return prop.energies(tables, state.positions, layout_for(tables)[0].system_index).astype(jnp.float64)
+        return prop.energies(tables, state.positions, block_for(tables)[0].system_index).astype(jnp.float64)
 
-    def advance(tables: dict, state: REMDState, warmup: bool, n_steps: int | None = None) -> tuple[REMDState, dict]:
+    def run(tables: dict, state: REMDState, n_steps: int | None = None, warmup: bool = False) -> tuple[REMDState, dict]:
+        """``n_steps`` integration steps (default: ``make_remd``'s) from ``state``: ``(new state, records)``.
+
+        ``warmup``: the same dynamics on separate random streams with their own counter
+        (``state.warmup_iteration``), propagating before each swap attempt, and recording nothing but the NaN events.
+
+        ``records`` (host arrays, n = iterations of the call): ``iterations`` (n,) the iteration of each row below;
+        ``states`` (n, n_replicas_total) rung held by each replica; ``potential`` (n, n_replicas_total) kJ/mol;
+        ``accepted`` / ``proposed``: per run (n, n_states_k - 1) neighbour swaps; ``frame_iterations`` and
+        ``positions`` / ``velocities`` (n_frames, n_replicas_total, n_atoms, 3) float32 in replica order (no
+        ``velocities`` without ``record_velocities``; neither without ``steps_per_frame``); ``nan_events`` (phase,
+        counter, run, replica, state, attempt) per NaN retry. ``demultiplex(records)`` sorts the frames by rung.
+
+        Raises:
+            ValueError: ``steps_per_swap`` does not divide ``n_steps``.
+            SimulationNaNError, SimulationBlowUpError: see ``make_remd``; the state passed in is still valid.
+        """
         n = n_swaps_of(n_steps)
-        lay, block = layout_for(tables)
+        lay, block = block_for(tables)
         ladders, states = lay.rungs(state.temperatures)
         A = dict(
             lay.arrays(ladders, np.asarray(state.keys)),
-            params=tables,
+            tables=tables,
             max_violation=jnp.asarray(
                 np.inf if max_constraint_violation is None else max_constraint_violation, jnp.float64
             ),
         )
-        it0 = state.warmup_iteration if warmup else state.iteration
+        it0 = int(state.warmup_iteration if warmup else state.iteration)
         frame_its, frame0, cap = frame_iterations_of(it0, n, ci)
         store = steps_per_frame is not None and not warmup
         c, ys = block(
@@ -662,6 +735,7 @@ def make_remd(
                 for i, k in enumerate(runs):
                     acc[k], prp[k] = np.asarray(a[:, i]), np.broadcast_to(np.asarray(p), a[:, i].shape).astype(np.int8)
             records.update(
+                iterations=np.arange(it0 + 1, it0 + n + 1),
                 states=np.asarray(ys["states"]),
                 potential=np.asarray(ys["U"]),
                 accepted=acc,
@@ -669,37 +743,44 @@ def make_remd(
                 frame_iterations=frame_its if store else np.zeros(0, np.int64),
             )
             if store:
-                records.update(
-                    positions=np.asarray(c["fx"][: len(frame_its)]), velocities=np.asarray(c["fv"][: len(frame_its)])
-                )
+                records["positions"] = np.asarray(c["fx"][: len(frame_its)])
+                if record_velocities:
+                    records["velocities"] = np.asarray(c["fv"][: len(frame_its)])
         return new, records
 
-    def demultiplex(
-        records: dict, first_iteration: int, lay: Layout | None = None
-    ) -> list[tuple[np.ndarray, np.ndarray]]:
+    def demultiplex(records: dict) -> list[tuple[np.ndarray, np.ndarray | None]]:
         """Per run (positions, velocities), each (n_frames, n_states_k, n_atoms, 3) with axis 1 the rung, from the
-        records of a ``run`` call whose first iteration was ``first_iteration`` (the state's iteration before it + 1).
+        records of a ``run`` call (velocities None when they were not recorded).
+
+        Raises:
+            ValueError: the records hold no frames.
         """
-        lay = lay or next(iter(layouts.values()))[0]
-        rows = records["frame_iterations"] - first_iteration
+        if "positions" not in records:
+            raise ValueError("records without frames: make_remd(steps_per_frame=...); a warmup call records none")
+        rows = records["frame_iterations"] - records["iterations"][0]
         out = []
-        for sl in lay.slices:
+        for sl in sizes_layout.slices:
             order = np.argsort(records["states"][rows][:, sl], axis=1)[:, :, None, None]  # [frame, rung] = replica
-            out.append(tuple(np.take_along_axis(records[k][:, sl], order, axis=1) for k in ("positions", "velocities")))
+            out.append(
+                tuple(
+                    np.take_along_axis(records[k][:, sl], order, axis=1) if k in records else None
+                    for k in ("positions", "velocities")
+                )
+            )
         return out
 
     return REMD(
         init=init,
-        warmup=lambda tables, state, n_steps=None: advance(tables, state, True, n_steps),
-        run=lambda tables, state, n_steps=None: advance(tables, state, False, n_steps),
+        run=run,
         energies=energies,
         demultiplex=demultiplex,
         rungs=rungs,
+        layout_for=layout_for,
         propagator=prop,
         spec=spec,
         sizes=sizes,
-        layout_for=layout_for,
         n_steps=default_steps,
         steps_per_swap=steps_per_swap,
         steps_per_frame=steps_per_frame,
+        record_velocities=record_velocities,
     )
