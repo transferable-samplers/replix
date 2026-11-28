@@ -1,8 +1,8 @@
-"""Production batches (scripts/production/run_production.sh input) from a sequence draw: a text file with one system
-per line or a directory of CSVs with a `seq` column (e.g. mdset_draw_15_15_35_35/). A system is one chain N-RESIDUES-C with
+"""Production batches (scripts/production/run_production.sh input) from a sequence draw: a text file with one system per
+line or a directory of CSVs with a `seq` column (e.g. mdset_draw_15_15_35_35/). A system is one chain N-RESIDUES-C with
 one-letter residues, or two chains joined by "_" (a dimer, Ace-RCVV-Nme_-KD-Nhe): N is Ace or empty, C is Nme, Nhe or
-empty, an empty end charged (Ace-RCVV-Nme, Ace-RCVV-Nhe, -RCVV- for a zwitterion). n_res and atoms are summed over
-the chains. Every system in a batch has exactly the same n_states, and atom counts as close as possible.
+empty, an empty end charged (Ace-RCVV-Nme, Ace-RCVV-Nhe, -RCVV- for a zwitterion). n_res and atoms are summed over the
+chains. Every system in a batch has exactly the same n_states, and atom counts as close as possible.
 Force fields: at each n_res, a --ff14sb-frac share of the systems (exact count, ranked by a stable hash of the system
 name and --seed) is assigned to ff14sbonlysc, the rest to gb99dms; on top of that an overlap share, likewise drawn at
 each n_res, also runs in the other force field: --overlap at n_res 1 falling linearly to --overlap-end at

@@ -41,7 +41,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..constants import GHOST_DISTANCE, GHOST_SPACING, KB, PRECISIONS
-from ..kernels.bonded import _slot_lists, bonded_slots, bonded_tables
+from ..kernels.bonded import SLOT_KEYS, bonded_slots, shift_slot_parts, slot_sizes
 from ..kernels.constraints import constraint_tables
 from ..kernels.energy import (
     SPEC_KEYS,
@@ -106,7 +106,8 @@ class BatchSpec:
 
 # ================================================================================================ parts
 # The format of ``TableParts`` (``shared`` / ``own`` keys and meaning): a cache of parts keys on this.
-TABLE_PARTS_VERSION = 1
+# 2: ``own`` holds the Pallas bonded kernel's virtual rows (``bonded.SLOT_KEYS``).
+TABLE_PARTS_VERSION = 2
 # ``own`` entries holding atom indices (offset by the atoms before when parts join); ``torsion_quad``: quad indices.
 ATOM_INDEX_KEYS = ("bond_idx", "angle_idx", "quads", "restraint_quads", "exclusions", "exc_ij", "constraint_pairs")
 CONSTRAINT_KEYS = ("n_constraints", "constraint_degree")
@@ -135,7 +136,7 @@ class TableParts:
 
 def table_parts(params: SystemParams) -> TableParts:
     """``params`` (a system or one chain of one) as ``TableParts``: the slow part of building tables (torsion
-    grouping), cacheable.
+    grouping, the Pallas bonded kernel's virtual rows), done once and cacheable.
     """
     shared, own = energy_parts(params.ff, params.restraints)
     pairs, distances = params.constraints if params.constraints is not None else (np.zeros((0, 2)), np.zeros(0))
@@ -187,12 +188,22 @@ def join_table_parts(
     if len(chains) == 1:
         c = chains[0]
         return TableParts(c.shared, c.own, c.com if com is None else com, c.element_masses)
-    atom_off = np.cumsum([0] + [c.n_atoms for c in chains[:-1]])
-    quad_off = np.cumsum([0] + [len(c.own["quads"]) for c in chains[:-1]])
+    before = lambda key: np.cumsum([0] + [len(c.own[key]) for c in chains[:-1]])  # terms of the chains before
+    atom_off, quad_off = before("masses"), before("quads")
+    slots = [
+        shift_slot_parts(c.own, *offsets)
+        for c, offsets in zip(
+            chains,
+            zip(atom_off, before("bond_idx"), before("angle_idx"), quad_off, before("restraint_quads"), strict=True),
+            strict=True,
+        )
+    ]
     own = {}
     for key in chains[0].own:
         rows = [c.own[key] for c in chains]
-        if key in ATOM_INDEX_KEYS:
+        if key in SLOT_KEYS:
+            rows = [s[key] for s in slots]
+        elif key in ATOM_INDEX_KEYS:
             rows = [(r + o).astype(r.dtype) for r, o in zip(rows, atom_off, strict=True)]
         elif key == "torsion_quad":
             rows = [(r + o).astype(r.dtype) for r, o in zip(rows, quad_off, strict=True)]
@@ -226,8 +237,7 @@ def system_sizes(systems: Sequence[TableParts]) -> dict:
     out = []
     for p in _check_parts(systems):
         sizes = _sizes(p.own)
-        slots = _slot_lists(bonded_tables(p.own, np.float32, sizes))[2]
-        out.append(dict(sizes, **{f"slot_{k}": v for k, v in slots.items()}))
+        out.append(dict(sizes, **{f"slot_{k}": v for k, v in slot_sizes(p.own, sizes).items()}))
     return max_sizes(out)
 
 
@@ -336,7 +346,7 @@ def make_spec(
     spec = _spec(parts[0].shared, used, dtype, pair_mode, bonded, constraint_kernel, com)
     check_x64(dtype)
     if bonded == "pallas":  # slot sizes: the max over these systems' (padded to the spec) and the floor's
-        lists = [_slot_lists(_one_system_tables(spec, p)["energy"])[2] for p in parts]
+        lists = [slot_sizes(p.own, used) for p in parts]
         slot = {k: max([s[k] for s in lists] + [int(floor.get(f"slot_{k}", 0))]) for k in lists[0]}
         used.update({f"slot_{k}": v for k, v in slot.items()})
         spec = _spec(parts[0].shared, used, dtype, pair_mode, bonded, constraint_kernel, com)
@@ -359,11 +369,11 @@ def make_atom_tables(spec: BatchSpec, systems: Sequence[TableParts]) -> dict:
     tables = [_one_system_tables(spec, p) for p in parts]
     if spec.energy.bonded == "pallas":
         sizes = {k[5:]: v for k, v in spec.size_dict.items() if k.startswith("slot_")}
-        for t in tables:
-            lists = _slot_lists(t["energy"])
-            if any(v > sizes[k] for k, v in lists[2].items()):
-                raise ValueError(f"a system does not fit the spec's slot sizes: {lists[2]} > {sizes}")
-            t["energy"]["slots"] = bonded_slots(t["energy"], spec.energy.n_torsion_quads, sizes, lists=lists)
+        for t, p in zip(tables, parts, strict=True):
+            need = slot_sizes(p.own, spec.size_dict)
+            if any(v > sizes[k] for k, v in need.items()):
+                raise ValueError(f"a system does not fit the spec's slot sizes: {need} > {sizes}")
+            t["energy"]["slots"] = bonded_slots(t["energy"], p.own, spec.energy.n_torsion_quads, sizes)
     return jax.tree.map(lambda *a: np.stack(a), *tables)
 
 

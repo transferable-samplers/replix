@@ -26,7 +26,8 @@ its atoms, which is why the terms share one driver per backend instead of a file
 
 Tables: ``bonded_parts`` (a system's or a chain's terms, unpadded; parts concatenate), ``bonded_tables`` (XLA, padded
 to a batch's sizes: padding terms are zero-force-constant copies of a real term, left out of the gather table) and,
-for Pallas, ``bonded_slots`` built from them (padded to slot sizes that depend on every system of the batch).
+for Pallas, ``bonded_slots`` built from them and from the parts' cached virtual rows (``slot_parts``), padded to slot
+sizes that depend on every system of the batch.
 """
 
 from __future__ import annotations
@@ -363,12 +364,13 @@ def _restraint_quads(restraints: tuple | None) -> np.ndarray:
 def bonded_parts(p: dict, restraints: tuple | None = None) -> dict[str, np.ndarray]:
     """``p``'s bonded terms (and ``restraints``) as unpadded numpy arrays, atom indices its own: bonds, angles, the
     periodic torsions grouped by atom quadruple (``quads``; each torsion's ``torsion_quad`` and ``torsion_slot`` in its
-    group: the slow part) and the restraint quads. Parts concatenate (indices offset) into a larger system's.
+    group), the restraint quads, and the Pallas kernel's virtual rows (``slot_parts``). Parts concatenate (indices
+    offset) into a larger system's.
     """
     uq, inv, slot, _ = _torsion_groups(p)
     r_idx = _restraint_quads(restraints)
     r_vals = [as_float(a) for a in restraints[1:]] if len(r_idx) else [np.zeros(0)] * 3
-    return dict(
+    own = dict(
         bond_idx=np.asarray(p["bond_indices"], np.int32).reshape(-1, 2),
         bond_k=as_float(p["bond_k"]),
         bond_r0=as_float(p["bond_r0"]),
@@ -386,6 +388,7 @@ def bonded_parts(p: dict, restraints: tuple | None = None) -> dict[str, np.ndarr
         restraint_tol=r_vals[1],
         restraint_k=r_vals[2],
     )
+    return {**own, **slot_parts(own, int(p["n_atoms"]))}
 
 
 def _bonded_rows(own: dict) -> np.ndarray:
@@ -464,72 +467,142 @@ def bonded_tables(own: dict, jd: DTypeLike, sizes: dict) -> dict:
     )
 
 
-def _slot_lists(t: dict) -> tuple[list[list[list[int]]], list[list[tuple[int, list[int]]]], dict]:
-    """Per kind (bond, angle, quad): virtual rows as (atom, [term * 4 + role, ...]) in the gather table's order."""
-    table = np.asarray(t["table"])
-    nb, na, nq = len(t["bond_k"]), len(t["angle_k"]), len(t["quads"])
-    n = table.shape[0]
-    per_atom = [[[] for _ in range(n)] for _ in range(3)]
-    for a in range(n):
-        for r in table[a]:
-            r = int(r)
-            if r < 2 * nb:
-                per_atom[0][a].append((r % nb) * 4 + r // nb)
-            elif r < 2 * nb + 3 * na:
-                r -= 2 * nb
-                per_atom[1][a].append((r % na) * 4 + r // na)
-            elif r < 2 * nb + 3 * na + 4 * nq:
-                r -= 2 * nb + 3 * na
-                per_atom[2][a].append((r % nq) * 4 + r // nq)
-            # else: the gather table's appended zero row (padding)
-    vrows = []
-    for kind, width in zip(per_atom, (WB, W, W), strict=False):
-        rows = []
-        for a, s in enumerate(kind):
-            if kind is per_atom[0]:
-                assert len(s) <= WB, len(s)
-                rows.append((a, s))
-            else:
-                rows += [(a, s[i : i + width]) for i in range(0, len(s), width)]
-        vrows.append(rows)
-    gw = max(sum(1 for rows in vrows for a, _ in rows if a == atom) for atom in range(n))
-    sizes = dict(
-        rows_b=next_pow2(len(vrows[0])),
-        rows_a=next_pow2(len(vrows[1])),
-        rows_q=next_pow2(len(vrows[2])),
-        gather_width=gw,
-        n_bonds=next_pow2(nb),
-        n_angles=next_pow2(na),
-        n_quads=next_pow2(nq),
-    )
-    return per_atom, vrows, sizes
+# The Pallas kernel's "virtual rows", cached per system (or chain) in its parts: for each atom the terms it belongs to
+# and its role in each, as codes term * 4 + role in the order of the XLA gather table (by role, then term; the
+# restraint quads after the periodic-torsion quads). Bonds: one row of WB codes per atom (``slot_bond``); angles and
+# quads: rows of W codes, an atom with more terms getting several (``slot_angle`` / ``slot_quad``, each row's atom in
+# ``slot_angle_atom`` / ``slot_quad_atom``). Empty slots are -1. Atom and term indices are the parts' own, so parts
+# join by offsetting them (``shift_slot_parts``). A restraint quad's code c is stored as -c - 2, because its place
+# among the quads (after a batch's padded periodic-torsion quads) is only known when the tables are built.
+SLOT_KEYS = ("slot_bond", "slot_angle_atom", "slot_angle", "slot_quad_atom", "slot_quad")
 
 
-def bonded_slots(t: dict, n_uq: int, sizes: dict | None = None, lists: tuple | None = None) -> dict:
-    """Kernel tables for ``bonded_pallas`` from one system's ``bonded_tables`` ``t`` (host or device arrays), padded
-    to ``sizes`` (``_slot_lists(t)[2]``, max over a batch) so that several systems' tables stack. ``n_uq``: number of
-    periodic-torsion quads (the restraint quads follow them); ``lists``: ``_slot_lists(t)`` if already computed (it is
-    the slow part).
+def _virtual_rows(atoms: np.ndarray, codes: np.ndarray, width: int) -> tuple[np.ndarray, np.ndarray]:
+    """(atom of each row (n_rows,), rows (n_rows, width) of codes, -1 where empty) from one code per (atom, term):
+    every atom's codes, in the order given, in rows of ``width``; the atoms ascending.
     """
-    _, vrows, own = _slot_lists(t) if lists is None else lists
-    sizes = own if sizes is None else sizes
-    assert all(sizes[k] >= own[k] for k in own), (own, sizes)
-    out = {}
+    order = np.argsort(atoms, kind="stable")
+    atoms, codes = atoms[order].astype(np.int64), codes[order]
+    rank = np.arange(len(atoms)) - np.searchsorted(atoms, atoms)  # position among its atom's codes
+    stride = len(atoms) + 1
+    row_keys, row = np.unique(atoms * stride + rank // width, return_inverse=True)
+    rows = np.full((len(row_keys), width), -1, np.int32)
+    rows[row.reshape(-1), rank % width] = codes
+    return (row_keys // stride).astype(np.int32), rows
+
+
+def slot_parts(own: dict, n_atoms: int) -> dict[str, np.ndarray]:
+    """The virtual rows (``SLOT_KEYS``) of the terms ``own`` (``bonded_parts``' arrays) of a system of ``n_atoms``
+    atoms: the slow part of the Pallas tables, done once per system or chain.
+    """
+
+    def by_role(idx: np.ndarray, restraint: bool = False) -> list[tuple[np.ndarray, np.ndarray]]:
+        # per role (column of idx): (atom, code) of every term
+        code = np.arange(len(idx), dtype=np.int32) * 4
+        return [(idx[:, r], -(code + r) - 2 if restraint else code + r) for r in range(idx.shape[1])]
+
+    def rows_of(per_role: list[tuple[np.ndarray, np.ndarray]], width: int) -> tuple[np.ndarray, np.ndarray]:
+        atoms, codes = (np.concatenate(a) for a in zip(*per_role, strict=True))
+        return _virtual_rows(atoms, codes, width)
+
+    bond_atom, bond_rows = rows_of(by_role(own["bond_idx"]), WB)
+    if len(np.unique(bond_atom)) != len(bond_atom):
+        raise ValueError(f"an atom with more than {WB} bonds: the bonded kernel holds {WB} per atom")
+    slot_bond = np.full((n_atoms, WB), -1, np.int32)
+    slot_bond[bond_atom] = bond_rows
+    angle_atom, angle_rows = rows_of(by_role(own["angle_idx"]), W)
+    # role by role, the periodic-torsion quads before the restraint quads
+    quads, restraints = by_role(own["quads"]), by_role(own["restraint_quads"], restraint=True)
+    quad_atom, quad_rows = rows_of([pair for both in zip(quads, restraints, strict=True) for pair in both], W)
+    return dict(
+        slot_bond=slot_bond,
+        slot_angle_atom=angle_atom,
+        slot_angle=angle_rows,
+        slot_quad_atom=quad_atom,
+        slot_quad=quad_rows,
+    )
+
+
+def shift_slot_parts(
+    own: dict, atoms: int, bonds: int, angles: int, quads: int, restraints: int
+) -> dict[str, np.ndarray]:
+    """``own``'s virtual rows (``SLOT_KEYS``) with atom indices offset by ``atoms`` and term indices by ``bonds``,
+    ``angles``, ``quads`` (periodic-torsion quads) and ``restraints``: a chain's, as part of a larger system.
+    """
+    shift = lambda rows, by: np.where(rows >= 0, rows + 4 * by, rows).astype(np.int32)
+    quad = own["slot_quad"]
+    return dict(
+        slot_bond=shift(own["slot_bond"], bonds),
+        slot_angle_atom=(own["slot_angle_atom"] + atoms).astype(np.int32),
+        slot_angle=shift(own["slot_angle"], angles),
+        slot_quad_atom=(own["slot_quad_atom"] + atoms).astype(np.int32),
+        slot_quad=np.where(quad <= -2, quad - 4 * restraints, shift(quad, quads)).astype(np.int32),
+    )
+
+
+def slot_sizes(own: dict, sizes: dict) -> dict[str, int]:
+    """Sizes of the Pallas kernel tables (``bonded_slots``) of a system's parts ``own`` padded to ``sizes`` (n_atoms
+    and ``bonded_sizes``' term counts): virtual rows and terms per kind, each a power of two, and the width of the
+    table gathering an atom's rows.
+
+    Raises:
+        ValueError: ``own`` has no virtual rows (parts made before ``TABLE_PARTS_VERSION`` 2).
+    """
+    if "slot_bond" not in own:
+        raise ValueError("TableParts without the bonded kernel's virtual rows (an older format): rebuild them")
+    rows_per_atom = np.ones(len(own["slot_bond"]), np.int64)  # its bond row, then its angle and quad rows
+    for key in ("slot_angle_atom", "slot_quad_atom"):
+        rows_per_atom += np.bincount(own[key], minlength=len(rows_per_atom))
+    return dict(
+        rows_b=next_pow2(sizes["n_atoms"]),
+        rows_a=next_pow2(len(own["slot_angle"])),
+        rows_q=next_pow2(len(own["slot_quad"])),
+        gather_width=int(rows_per_atom.max()),
+        n_bonds=next_pow2(sizes["n_bonds"]),
+        n_angles=next_pow2(sizes["n_angles"]),
+        n_quads=next_pow2(sizes["n_torsion_quads"] + sizes["n_restraints"]),
+    )
+
+
+def bonded_slots(t: dict, own: dict, n_uq: int, sizes: dict | None = None) -> dict:
+    """Kernel tables for ``bonded_pallas`` from one system's ``bonded_tables`` ``t`` (host arrays) and its virtual
+    rows (``own``'s ``SLOT_KEYS``), padded to ``sizes`` (``slot_sizes``, max over a batch) so that several systems'
+    tables stack. ``n_uq``: number of periodic-torsion quads of ``t`` (the restraint quads follow them).
+    """
     n = np.asarray(t["table"]).shape[0]
-    gather = [[] for _ in range(n)]
-    offset = 0
-    for name, rows, width, R in zip(
-        ("bond", "angle", "quad"), vrows, (WB, W, W), (sizes["rows_b"], sizes["rows_a"], sizes["rows_q"]), strict=False
+    need = slot_sizes(
+        own,
+        dict(
+            n_atoms=n,
+            n_bonds=len(t["bond_k"]),
+            n_angles=len(t["angle_k"]),
+            n_torsion_quads=n_uq,
+            n_restraints=len(t["quads"]) - n_uq,
+        ),
+    )
+    sizes = need if sizes is None else sizes
+    assert all(sizes[k] >= need[k] for k in need), (need, sizes)
+    quad = own["slot_quad"]
+    quad = np.where(quad <= -2, -quad - 2 + 4 * n_uq, quad)  # restraint quad i is quad n_uq + i of t
+    out = {}
+    row_atom, row_index, offset = [], [], 0
+    for name, rows, atoms, width, R in (
+        ("bond", own["slot_bond"], np.arange(n), WB, sizes["rows_b"]),  # a row for every atom, padding atoms' empty
+        ("angle", own["slot_angle"], own["slot_angle_atom"], W, sizes["rows_a"]),
+        ("quad", quad, own["slot_quad_atom"], W, sizes["rows_q"]),
     ):
         tab = np.full((R, width), -1, np.int32)
-        for v, (a, s) in enumerate(rows):
-            tab[v, : len(s)] = s
-            gather[a].append(offset + v)
+        tab[: len(rows)] = rows
         out[name] = tab
+        row_atom.append(atoms)
+        row_index.append(offset + np.arange(len(atoms)))
         offset += R
-    g = np.full((n, sizes["gather_width"]), offset, np.int32)  # offset -> appended zero row
-    for a, vs in enumerate(gather):
-        g[a, : len(vs)] = vs
+    # each atom's rows (its bond row, then its angle rows, then its quad rows); offset -> appended zero row
+    row_atom, row_index = np.concatenate(row_atom), np.concatenate(row_index)
+    order = np.argsort(row_atom, kind="stable")
+    row_atom = row_atom[order]
+    g = np.full((n, sizes["gather_width"]), offset, np.int32)
+    g[row_atom, np.arange(len(order)) - np.searchsorted(row_atom, row_atom)] = row_index[order]
     out["gather"] = g
 
     f = lambda k: np.asarray(t[k], np.float64)

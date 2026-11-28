@@ -59,9 +59,7 @@ def _zero_cotangent(a: jax.Array) -> jax.Array | np.ndarray:
     return jnp.zeros_like(a) if jnp.issubdtype(a.dtype, jnp.inexact) else np.zeros(a.shape, jax.dtypes.float0)
 
 
-def _over_rows(
-    spec: BatchSpec, row: RowFn, system_index: ArrayLike | None
-) -> Callable[[dict, ArrayLike], Any]:
+def _over_rows(spec: BatchSpec, row: RowFn, system_index: ArrayLike | None) -> Callable[[dict, ArrayLike], Any]:
     """``fn(tables, positions)``: ``row`` over the rows of ``positions``, each with its system's tables."""
     rows = map_rows(row)
 

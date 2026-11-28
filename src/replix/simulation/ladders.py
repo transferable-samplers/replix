@@ -44,4 +44,3 @@ def production_jitter_ladder(
     t_min = triangular(u_min, min_temp, min_temp_mode, min_temp_to)
     t_max = triangular(u_max, max_temp_lo, max_temp, max_temp)
     return geometric_temps(float(t_min), float(t_max), n_states)
-
