@@ -18,8 +18,8 @@ import numpy as np
 
 import replix as rx
 
-PDBS = Path(sys.argv[1] if len(sys.argv) > 1 else "/network/scratch/t/tanc/replix-validation/pdbs")
-MONOMER, DIMER = "MAPQTIAT", "KRKKRKRKKRKR_EDEEDEDEEDED"
+PDBS = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "examples"
+MONOMER, DIMER = "Ace-Ala-Nme", "Ace-Ala_Ace-Asp"
 INDEX_KEYS = {"bond_indices", "angle_indices", "torsion_indices", "exc_indices", "nb_exclusions"}
 SHARED_KEYS = {"gb_neck_m0_table", "gb_neck_d0_table"}  # the force field's, not per atom
 failed = []

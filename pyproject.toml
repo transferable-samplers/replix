@@ -6,32 +6,32 @@ build-backend = "hatchling.build"
 name = "replix"
 version = "0.1.0"
 description = "Energies, forces, MD and replica-exchange MD of one or more systems, batched on a GPU with JAX."
+readme = "README.md"
 requires-python = ">= 3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "src/replix/system/forcefields/*_LICENSE"]
+authors = [{ name = "Charlie B. Tan" }]
 # Pinned to the versions replix was validated with (2026-10-30; the Pallas kernels follow jax.experimental.pallas,
 # which changes between jax releases). constraints.txt also pins everything these pull in:
 #   uv venv --python 3.12 .venv && uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
 # then anything (compute nodes included) runs with .venv/bin/python, no uv needed. Building PDBs
-# (scripts/build_production_pdbs.py) also needs AmberTools' tleap ($MD's environment).
+# (scripts/production/build_production_pdbs.py) also needs AmberTools' tleap.
 dependencies = [
     "jax==0.11.2",
-    "openmm==8.4.0.post2",  # building systems (SystemParams.from_pdb / from_openmm); not used once they are saved
     "numpy==2.2.6",
 ]
 
 [project.optional-dependencies]
 cuda12 = ["jax[cuda12]==0.11.2"]  # replix on an NVIDIA GPU (CUDA 12 wheels, no system CUDA toolkit needed)
-dev = ["openmm[cuda12]==8.4.0.post2", "pre-commit>=3.6", "pytest-cov>=7.0"]  # OpenMM's CUDA platform: the reference the checks and benchmarks compare against
+openmm = ["openmm==8.4.0.post2"]  # building systems (SystemParams.from_pdb / from_openmm); not used once they are saved
+dev = ["openmm[cuda12]==8.4.0.post2", "pre-commit>=3.6"]  # OpenMM's CUDA platform: the reference the checks and benchmarks compare against
+
+[project.urls]
+Repository = "https://github.com/transferable-samplers/replix"
+Documentation = "https://transferable-samplers.github.io/replix"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/replix"]
-
-[tool.coverage.run]
-source = ["replix"]
-branch = true
-omit = ["*/tests/*"]
-
-[tool.coverage.report]
-show_missing = true
 
 # ----------------------------------------
 # Ruff configuration
@@ -50,7 +50,6 @@ exclude = [
     "dist",
     "site-packages",
     "venv",
-    "md-dataloaders",  # separate repo checked out inside replix
 ]
 
 line-length = 120
@@ -127,11 +126,11 @@ unfixable = []
 dummy-variable-rgx = "^(_.*|[ijk])$"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S", "ANN", "D"]
 "**/__init__.py" = ["F401"]  # re-exports
 "src/replix/kernels/constraints.py" = ["B023"]  # Pallas kernel closures are traced within their loop iteration
 "src/replix/run_simulation.py" = ["E402"]  # imports after jax_enable_x64
 "checks/test_api.py" = ["E402"]  # imports after jax_enable_x64
+"checks/test_cpu.py" = ["E402"]  # imports after jax_enable_x64
 "checks/test_per_atom.py" = ["E402"]  # imports after jax_enable_x64
 "checks/test_compose.py" = ["E402"]  # imports after jax_enable_x64
 "checks/**" = ["S", "ANN", "D"]

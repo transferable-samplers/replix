@@ -24,9 +24,9 @@ import numpy as np
 
 import replix as rx
 
-PDBS = Path(sys.argv[1] if len(sys.argv) > 1 else "/network/scratch/t/tanc/replix-production/pdbs")
-NAMES = ["Lys-Tyr-Tyr", "Ace-Ala_Ace-Asp", "Lys-Val-Gln"]
-OTHERS = ["Lys-Val-Nme", "Ace-Ala_Ace-Ala", "Ace-Asn"]  # smaller or equal in every size: fit the first set's spec
+PDBS = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "examples"
+NAMES = ["Ace-Ala-Nme", "Ace-Ala_Ace-Asp", "Ace-Ala-Nme"]  # the shipped PDBs: a capped monomer, a dimer
+OTHERS = ["Ace-Ala_Ace-Asp", "Ace-Ala-Nme", "Ace-Ala_Ace-Asp"]  # another set that fits the first set's spec
 GPU = jax.devices()[0].platform == "gpu"
 failed = []
 
@@ -184,7 +184,7 @@ ref = [
 ]
 check("second set: energies == alone", np.abs(eb - ref).max() < 2e-3, f"{np.abs(eb - ref).max():.1e}")
 try:
-    small = [rx.table_parts(p) for p in params_b]
+    small = [rx.table_parts(params[0])]  # the monomer's spec does not hold the dimer
     rx.make_atom_tables(rx.make_spec(small, "mixed"), [rx.table_parts(p) for p in params])
     check("too-large systems refused", False)
 except (ValueError, AssertionError):

@@ -1,18 +1,11 @@
-# Every package pyproject.toml installs with the cuda12 and dev extras, pinned to the version in the validated env
-# (2026-10-30, transferable-samplers .venv-jax), including the CUDA 12 libraries jax pulls in. Install with the package:
+# The packages replix runs on (jax, numpy, openmm and what they pull in, CUDA 12 libraries included), pinned to the
+# versions in the validated environment (2026-10-30). The development tools (pre-commit) are not pinned. Install with
+# the package:
 #   uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
-# Regenerate (FREEZE = uv pip freeze of the validated env, minus -e lines):
-#   uv pip compile pyproject.toml --extra cuda12 --extra dev -c FREEZE --python-version 3.12 --python-platform x86_64-manylinux_2_34 \
-#     --no-header --no-annotate -o constraints.txt
-contourpy==1.4.0
-cycler==0.12.1
-fonttools==4.66.1
 jax==0.11.2
 jax-cuda12-pjrt==0.11.2
 jax-cuda12-plugin==0.11.2
 jaxlib==0.11.2
-kiwisolver==1.5.1
-matplotlib==3.10.8
 ml-dtypes==0.6.0
 numpy==2.2.6
 nvidia-cublas-cu12==12.9.2.10
@@ -31,11 +24,4 @@ nvidia-nvshmem-cu12==3.8.0
 openmm==8.4.0.post2
 openmm-cuda-12==8.4.0.post2
 opt-einsum==3.4.0
-packaging==26.3
-pandas==3.1.0
-pillow==12.3.0
-pyparsing==3.3.3
-python-dateutil==2.9.0.post0
 scipy==1.15.3
-seaborn==0.13.2
-six==1.17.0
