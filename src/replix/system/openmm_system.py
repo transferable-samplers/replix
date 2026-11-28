@@ -325,9 +325,11 @@ def _extract_custom_gb(force: Any, out: dict, p: dict) -> None:
     pair_expr = force.getEnergyTermParameters(2)[0]
     i_expr = force.getComputedValueParameters(0)[1]
     energy, integral = _constants(self_expr), _constants(i_expr)
-    assert _constants(sa_expr) == _constants(pair_expr) == energy, (self_expr, sa_expr, pair_expr)
-
-    assert self_expr.startswith(f"-0.5*{ELECTRIC_CONSTANT}*"), self_expr
+    unsupported = "CustomGBForce: not a GBNeck2 or OBC model as OpenMM writes it"
+    if not _constants(sa_expr) == _constants(pair_expr) == energy:
+        raise ValueError(f"{unsupported} (its energy terms define different constants)")
+    if not self_expr.startswith(f"-0.5*{ELECTRIC_CONSTANT}*"):
+        raise ValueError(f"{unsupported} (self energy term {self_expr!r})")
     solvent_d, solute_d = energy["solventDielectric"], energy["soluteDielectric"]
     p["gb_prefactor"] = -ELECTRIC_CONSTANT * (1.0 / solute_d - 1.0 / solvent_d)
     p.update(gb_electric_constant=ELECTRIC_CONSTANT, gb_solute_dielectric=solute_d, gb_solvent_dielectric=solvent_d)
@@ -345,11 +347,13 @@ def _extract_custom_gb(force: Any, out: dict, p: dict) -> None:
     out.update(gb_gamma=np.broadcast_to(gamma, n).copy())
 
     if "Ineck" in i_expr:  # neck integral: neckScale*step(R1+R2+neckCut-r)*m0/(1+100(r-d0)^2+3e5(r-d0)^6)
-        assert "0.3*1000000*(r-getd0(radindex1,radindex2))^6" in i_expr, i_expr
+        if "0.3*1000000*(r-getd0(radindex1,radindex2))^6" not in i_expr:
+            raise ValueError(f"{unsupported} (neck integral {i_expr!r})")
         tables = {}
         for k in range(force.getNumTabulatedFunctions()):
             fn = force.getTabulatedFunction(k)
-            assert isinstance(fn, openmm.Discrete2DFunction), type(fn)
+            if not isinstance(fn, openmm.Discrete2DFunction):
+                raise ValueError(f"{unsupported} (tabulated function of type {type(fn).__name__})")
             xs, ys, vals = fn.getFunctionParameters()
             tables[force.getTabulatedFunctionName(k)] = np.asarray(vals).reshape(ys, xs)  # f(x, y) = vals[x + xs*y]
         p.update(
@@ -366,7 +370,8 @@ def _extract_custom_gb(force: Any, out: dict, p: dict) -> None:
     # surface term: <factor>*(radius+<probe radius>)^2*(radius/B)^6
     sa_factor, _, rest = sa_expr.split(";")[0].partition("*(radius+")
     probe_radius, _, power = rest.partition(")")
-    assert power == "^2*(radius/B)^6", sa_expr
+    if power != "^2*(radius/B)^6":
+        raise ValueError(f"{unsupported} (surface term {sa_expr!r})")
     p["gb_sa_factor"], p["gb_probe_radius"] = float(sa_factor), float(probe_radius)
     out.update(
         gb_charge=charge,

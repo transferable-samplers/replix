@@ -38,8 +38,17 @@ def production_jitter_ladder(
     of the 295-1000 K ladder of the largest production systems, ~700 atoms / 42 rungs). T_max: density rising linearly
     from zero at ``max_temp_lo`` to ``max_temp``. Two uniforms from the LADDER stream of ``run_key(seed, sequence)``, so
     the ladder depends only on the sequence and the seed and is independent of the REMD streams.
+
+    Raises:
+        ValueError: the endpoints' ranges are not ordered as above, or ``n_states`` < 2.
     """
-    assert n_states > 1 and min_temp <= min_temp_mode <= min_temp_to < max_temp_lo < max_temp and min_temp < min_temp_to
+    ordered = min_temp <= min_temp_mode <= min_temp_to < max_temp_lo < max_temp and min_temp < min_temp_to
+    if n_states < 2 or not ordered:
+        raise ValueError(
+            f"jittered ladder of {n_states} rungs: expected more than one rung and min_temp ({min_temp}) <= "
+            f"min_temp_mode ({min_temp_mode}) <= min_temp_to ({min_temp_to}) < max_temp_lo ({max_temp_lo}) < max_temp "
+            f"({max_temp}), with min_temp < min_temp_to"
+        )
     u_min, u_max = np.asarray(jax.random.uniform(derive_key(run_key(seed, sequence), LADDER), (2,), jnp.float32), float)
     t_min = triangular(u_min, min_temp, min_temp_mode, min_temp_to)
     t_max = triangular(u_max, max_temp_lo, max_temp, max_temp)
