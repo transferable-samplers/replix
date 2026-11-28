@@ -198,7 +198,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Debye-Hueckel kappa (1/nm); default: the force field's (0.7)",
     )
-    p.add_argument("--constraints", default="HBonds", help="HBonds, AllBonds, HAngles or None")
+    p.add_argument("--constraints", default="HBonds", help="HBonds or None")
     p.add_argument(
         "--hydrogen-mass",
         type=float,
@@ -347,6 +347,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if a.com_r0_factor_jitter is not None and a.com_r0_nm is not None:
         p.error("--com-r0-factor-jitter and --com-r0-nm exclude each other")
     return a
+
+
+def whole_iterations(time_ns: float, a: argparse.Namespace, flag: str) -> int:
+    """``time_ns`` as a number of iterations (``--steps-per-swap`` steps of ``--timestep-fs`` each).
+
+    Raises:
+        ValueError: ``time_ns`` is not a whole number of iterations.
+    """
+    iterations = time_ns * 1e6 / (a.steps_per_swap * a.timestep_fs)
+    n = round(iterations)
+    if abs(iterations - n) > 1e-6:
+        raise ValueError(
+            f"{flag} {time_ns} ns is {iterations:.6f} iterations of {a.steps_per_swap} steps x {a.timestep_fs} fs: "
+            "not a whole number"
+        )
+    return n
 
 
 def log(msg: str) -> None:
@@ -1065,8 +1081,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         constraint_sweeps=a.constraint_sweeps or None,
         constraint_tolerance=a.constraint_tolerance,
     )
-    n_swaps = int(a.time_ns * 1e6 / (a.steps_per_swap * a.timestep_fs))
-    warmup_swaps = max(1, int(a.warmup_ns * 1e6 / (a.steps_per_swap * a.timestep_fs)))
+    n_swaps = whole_iterations(a.time_ns, a, "--time-ns")
+    warmup_swaps = max(1, whole_iterations(a.warmup_ns, a, "--warmup-ns"))
     run_keys = [rx.run_key(s, sequences[i]) for i, s in runs]  # a run's streams depend only on (seed, sequence)
     K = len(runs)
     hmr = "" if a.hydrogen_mass is None else f" (hydrogen mass {a.hydrogen_mass:g} Da)"

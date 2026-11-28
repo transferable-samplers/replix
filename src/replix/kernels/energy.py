@@ -110,9 +110,13 @@ def energy_spec(
     shared: dict, sizes: dict, dtype: str = "float32", pair_mode: str = "dense", bonded: str = "xla"
 ) -> EnergySpec:
     """The ``EnergySpec`` of tables of ``shared``'s force field padded to ``sizes`` (``energy_sizes`` keys)."""
-    assert dtype in PRECISIONS, dtype
-    assert pair_mode in ("dense", "unique", "pallas"), pair_mode
-    assert bonded in ("xla", "pallas"), bonded
+    for name, value, known in (
+        ("dtype", dtype, tuple(PRECISIONS)),
+        ("pair_mode", pair_mode, ("dense", "unique", "pallas")),
+        ("bonded", bonded, ("xla", "pallas")),
+    ):
+        if value not in known:
+            raise ValueError(f"{name} {value!r}: expected one of {known}")
     if bonded == "pallas" and PRECISIONS[dtype][0] != "float32":
         raise ValueError("the bonded kernel computes in float32 (dtype 'float32' or 'mixed')")
     constants = {k: shared[f"spec_{k}"].item() for k in SPEC_KEYS}

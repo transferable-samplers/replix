@@ -45,7 +45,7 @@ e = energy(tables, x)             # ... called on the tables
 params, topology, x0 = rx.SystemParams.from_pdb(
     "system.pdb",
     "gb99dms",            # or "ff14sbonlysc", "ff14sb-obc1"
-    constraints="HBonds",  # default; None, "AllBonds" or "HAngles"
+    constraints="HBonds",  # default; or None
     hydrogen_mass=3.0,     # hydrogen mass repartitioning (daltons), e.g. for 4 fs steps
     com_restraint=True,    # two-chain systems: flat-bottom COM restraint (no-op for one chain)
 )

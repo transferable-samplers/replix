@@ -64,11 +64,15 @@ def extract_com_restraint(system: Any, n_atoms: int | None = None) -> dict | Non
     forces = [f for f in system.getForces() if isinstance(f, openmm.CustomCentroidBondForce)]
     if not forces:
         return None
-    assert len(forces) == 1 and forces[0].getNumBonds() == 1, "one COM restraint bond expected"
+    if len(forces) != 1 or forces[0].getNumBonds() != 1:
+        raise ValueError("CustomCentroidBondForce: expected one COM restraint with one bond")
     force = forces[0]
-    assert force.getEnergyFunction() == COM_RESTRAINT_EXPR, force.getEnergyFunction()
     names = [force.getPerBondParameterName(i) for i in range(force.getNumPerBondParameters())]
-    assert names == ["r0", "k"], names
+    if force.getEnergyFunction() != COM_RESTRAINT_EXPR or names != ["r0", "k"]:
+        raise ValueError(
+            f"CustomCentroidBondForce {force.getEnergyFunction()!r} with parameters {names}: only the COM restraint "
+            f"{COM_RESTRAINT_EXPR!r} with per-bond r0, k is supported"
+        )
     n_atoms = system.getNumParticles() if n_atoms is None else n_atoms
     w = []
     for gi in range(2):
@@ -77,7 +81,8 @@ def extract_com_restraint(system: Any, n_atoms: int | None = None) -> dict | Non
         wg[list(atoms)] = np.asarray(weights) / np.sum(weights)
         w.append(wg)
     groups, (r0, k) = force.getBondParameters(0)
-    assert list(groups) == [0, 1], groups
+    if list(groups) != [0, 1]:
+        raise ValueError(f"CustomCentroidBondForce: the COM restraint's bond joins groups {list(groups)}, expected [0, 1]")
     return dict(wa=w[0], wb=w[1], r0=np.float64(r0), k=np.float64(k))
 
 
@@ -105,13 +110,18 @@ def extract_flat_bottom_restraints(system: Any) -> tuple[np.ndarray, np.ndarray,
     for force in system.getForces():
         if not isinstance(force, openmm.CustomTorsionForce):
             continue
-        assert force.getEnergyFunction() == FLAT_BOTTOM_TORSION_EXPR, force.getEnergyFunction()
         names = [force.getPerTorsionParameterName(i) for i in range(force.getNumPerTorsionParameters())]
-        assert names == ["theta0", "tol", "k"], names
-        assert (
-            force.getGlobalParameterName(0) == "twopi"
-            and abs(force.getGlobalParameterDefaultValue(0) - 2 * np.pi) < 1e-12
-        )
+        if (
+            force.getEnergyFunction() != FLAT_BOTTOM_TORSION_EXPR
+            or names != ["theta0", "tol", "k"]
+            or force.getNumGlobalParameters() != 1
+            or force.getGlobalParameterName(0) != "twopi"
+            or abs(force.getGlobalParameterDefaultValue(0) - 2 * np.pi) > 1e-12
+        ):
+            raise ValueError(
+                f"CustomTorsionForce {force.getEnergyFunction()!r} with parameters {names}: only the flat-bottom "
+                f"restraint {FLAT_BOTTOM_TORSION_EXPR!r} with per-torsion theta0, tol, k and global twopi is supported"
+            )
         for i in range(force.getNumTorsions()):
             a, b, c, d, (t0, tl, kk) = force.getTorsionParameters(i)
             quads.append((a, b, c, d))
@@ -152,17 +162,35 @@ def extract_amber_params(system: Any, temperature: float = 310.0) -> dict[str, A
         "gb_neck_cut": 0.0,
     }
     arrays: dict[str, np.ndarray | None] = dict.fromkeys(_ARRAY_KEYS)
+    # read elsewhere (``extract_flat_bottom_restraints``, ``extract_com_restraint``) or without an energy
+    elsewhere = (openmm.CustomTorsionForce, openmm.CustomCentroidBondForce, openmm.CMMotionRemover)
+    extractors = {
+        openmm.HarmonicBondForce: lambda f: _extract_bonds(f, arrays),
+        openmm.HarmonicAngleForce: lambda f: _extract_angles(f, arrays),
+        openmm.PeriodicTorsionForce: lambda f: _extract_torsions(f, arrays),
+        openmm.NonbondedForce: lambda f: _extract_nonbonded(f, arrays, p),
+        openmm.CustomGBForce: lambda f: _extract_custom_gb(f, arrays, p),
+    }
+    seen = set()
     for force in system.getForces():
-        if isinstance(force, openmm.HarmonicBondForce):
-            _extract_bonds(force, arrays)
-        elif isinstance(force, openmm.HarmonicAngleForce):
-            _extract_angles(force, arrays)
-        elif isinstance(force, openmm.PeriodicTorsionForce):
-            _extract_torsions(force, arrays)
-        elif isinstance(force, openmm.NonbondedForce):
-            _extract_nonbonded(force, arrays, p)
-        elif isinstance(force, openmm.CustomGBForce):
-            _extract_custom_gb(force, arrays, p)
+        kind = next((k for k in extractors if isinstance(force, k)), None)
+        if kind is None:
+            if not isinstance(force, elsewhere):
+                raise ValueError(
+                    f"{type(force).__name__}: a force replix has no term for (it would be dropped silently). Supported: "
+                    f"{', '.join(k.__name__ for k in (*extractors, *elsewhere))}"
+                )
+            continue
+        if kind in seen:
+            raise ValueError(f"more than one {kind.__name__}: replix reads one of each")
+        seen.add(kind)
+        extractors[kind](force)
+    missing = [k.__name__ for k in (openmm.NonbondedForce, openmm.CustomGBForce) if k not in seen]
+    if missing:
+        raise ValueError(
+            f"the System has no {' or '.join(missing)}: replix simulates implicit-solvent systems (GB99dms, "
+            "ff14SBonlysc + implicit/gbn2, ff14SB + implicit/obc1), not vacuum ones"
+        )
     p.update(arrays)
     return p
 
@@ -223,12 +251,15 @@ def _extract_nonbonded(force: Any, out: dict, p: dict) -> None:
         sigma[i] = sig.value_in_unit(unit.nanometer)
         epsilon[i] = eps.value_in_unit(unit.kilojoule_per_mole)
 
+    method = force.getNonbondedMethod()
+    if method not in (NonbondedForce.NoCutoff, NonbondedForce.CutoffNonPeriodic):
+        raise ValueError("NonbondedForce: a periodic nonbonded method; replix supports NoCutoff and CutoffNonPeriodic")
     cutoff = force.getCutoffDistance().value_in_unit(unit.nanometer)
     rf_dielectric = force.getReactionFieldDielectric()
     p["nb_cutoff"] = cutoff
     p["nb_krf"] = (1.0 / cutoff**3) * (rf_dielectric - 1.0) / (2.0 * rf_dielectric + 1.0)
     p["nb_crf"] = (1.0 / cutoff) * (3.0 * rf_dielectric) / (2.0 * rf_dielectric + 1.0)
-    p["nb_use_cutoff"] = force.getNonbondedMethod() != NonbondedForce.NoCutoff
+    p["nb_use_cutoff"] = method != NonbondedForce.NoCutoff
 
     exclusions: set[tuple[int, int]] = set()
     exc_idx, exc_qq, exc_sig, exc_eps = [], [], [], []

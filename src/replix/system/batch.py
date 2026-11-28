@@ -242,8 +242,9 @@ def _spec(
     constraint_kernel: str | None,
     com: bool,
 ) -> BatchSpec:
-    assert dtype in PRECISIONS, dtype
     energy = energy_spec(shared, sizes, dtype, pair_mode, bonded)
+    if constraint_kernel not in (None, "float32", "float64"):
+        raise ValueError(f"constraint_kernel {constraint_kernel!r}: expected None, 'float32' or 'float64'")
     n_c = int(sizes.get("n_constraints", 0))
     dims = (n_c, int(sizes["constraint_degree"])) if n_c else None
     keep = lambda k: k not in CONSTRAINT_KEYS and (bonded == "pallas" or not k.startswith("slot_"))

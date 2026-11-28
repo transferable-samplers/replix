@@ -280,7 +280,7 @@ def build_system(
 ) -> tuple[Any, Any, np.ndarray]:
     """``(system, topology, positions_nm)`` from a PDB, as ``generate_remd.get_system`` builds it (CutoffNonPeriodic,
     2 nm cutoff, no COM restraint) but with the chirality and omega restraints on by default. The starting
-    structure is validated (all-L, all-trans omega) first. ``constraints``: None, "HBonds", "AllBonds" or "HAngles";
+    structure is validated (all-L, all-trans omega) first. ``constraints``: None or "HBonds";
     ``SystemParams.from_openmm`` reads them. ``hydrogen_mass`` (daltons): hydrogen mass
     repartitioning, OpenMM's ``createSystem(hydrogenMass=...)`` (mass moved from each hydrogen's heavy atom).
     ``forcefield``: a key of ``FORCEFIELDS`` ("gb99dms", "ff14sbonlysc" or "ff14sb-obc1"). ``implicit_solvent_kappa``
@@ -345,9 +345,12 @@ def create_system(
     forcefield_files, default_kappa = FORCEFIELDS[forcefield]
     kappa = default_kappa if implicit_solvent_kappa is None else implicit_solvent_kappa
     kappa_kw = {} if kappa is None else {"implicitSolventKappa": kappa / unit.nanometer}
-    constraint_map = {None: None, "None": None, "HBonds": app.HBonds, "AllBonds": app.AllBonds, "HAngles": app.HAngles}
+    constraint_map = {None: None, "None": None, "HBonds": app.HBonds}
     if constraints not in constraint_map:
-        raise ValueError(f"Unknown constraints {constraints!r}; expected one of {list(constraint_map)}")
+        raise ValueError(
+            f"constraints {constraints!r} not supported; expected None or 'HBonds' (the SHAKE/RATTLE solver handles "
+            "constrained bonds to hydrogens only)"
+        )
     positions = np.asarray(positions_nm, dtype=float)
     system = app.ForceField(*forcefield_files).createSystem(
         topology,

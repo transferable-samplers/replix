@@ -262,8 +262,8 @@ check(
     "md.run advances, leaves its argument as it was",
     int(sd.iteration) == 1
     and int(s0.iteration) == 0
-    and not np.array_equal(np.asarray(sd.positions), xm)
-    and np.array_equal(np.asarray(s0.positions), xm),
+    and not np.array_equal(np.asarray(sd.positions), np.asarray(rx.place_ghosts(xm, n_real)))
+    and np.array_equal(np.asarray(s0.positions), np.asarray(rx.place_ghosts(xm, n_real))),
 )
 s4 = s0
 for _ in range(4):
@@ -349,12 +349,15 @@ for k, sl in enumerate(lay.slices):  # demux[k][0][frame, rung] is the frame of 
         for r in range(sl.stop - sl.start):
             ok &= np.array_equal(demux[k][0][f, st[f, r]], rec["positions"][f, sl][r])
 check("demultiplex", bool(ok))
+# the same positions through two compiled graphs (the propagation's, grouped by system; the energy call's, per row):
+# equal to float32 rounding of the force terms in "mixed", to float64 rounding in "float64"
 U = np.asarray(remd.energies(tables, state))
-check(
-    "remd.energies == the propagation's potentials",
-    np.abs(U - np.asarray(state.potential)).max() < 1e-6,
-    f"{np.abs(U - np.asarray(state.potential)).max():.1e}",
-)
+rel = np.abs((U - np.asarray(state.potential)) / U).max()
+check("remd.energies == the propagation's potentials (mixed)", rel < 1e-6, f"rel {rel:.1e}")
+remd64 = rx.make_remd(spec64, n_states=[4, 3, 4], timestep_fs=4.0, n_steps=50, steps_per_swap=25)
+state64, _ = remd64.run(tables64, remd64.init(tables64, starts, ladders, keys, velocities=zero_v))
+d64 = np.abs(np.asarray(remd64.energies(tables64, state64)) - np.asarray(state64.potential)).max()
+check("remd.energies == the propagation's potentials (float64)", d64 < 1e-9, f"{d64:.1e}")
 proposed = sum(int(p.sum()) for p in rec["proposed"])
 check("swaps proposed and potentials finite", proposed > 0 and np.all(np.isfinite(rec["potential"])))
 state_mb = remd.init(tables, starts, ladders, jax.random.PRNGKey(3))  # one key, Maxwell-Boltzmann per rung
