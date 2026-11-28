@@ -96,6 +96,4 @@ scripts/production/run_production.sh BATCH.txt PDB_DIR OUT      # FF=gb99dms (de
 
 ### Reproducing the dataset
 
-This release runs the same protocol as the production dataset; it does not reproduce it bit for bit. The dataset was generated without `--xla_gpu_deterministic_ops`, so its GPU runs were not bitwise reproducible to begin with, and the release draws the anneal's random numbers from different streams.
-
-> The dataset was generated with replix commit `<COMMIT TO BE FILLED IN>`; every run directory of the dataset records it as `replix_commit` in `run_settings.json`.
+This release runs the same protocol as the production dataset; it does not reproduce it bit for bit. The dataset was generated with a pre-release version of replix and without `--xla_gpu_deterministic_ops`, so its GPU runs were not bitwise reproducible to begin with, and the release draws the anneal's random numbers from different streams.
