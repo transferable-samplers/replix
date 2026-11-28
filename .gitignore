@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# replix
+*.out
+.venv-export/
+# local files kept out of the public release
+cluster/
+paper-outputs/
+md-dataloaders/
+mutation_parents.csv
+mutations.txt
+plan.parquet
+systems.txt
