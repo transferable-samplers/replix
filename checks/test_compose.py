@@ -76,7 +76,8 @@ def concatenate(chains, com):
 
 
 def com_of(chains, r0, k):
-    masses = np.concatenate([c.element_masses for c in chains]).astype(float)  # build.add_com_restraint's weights
+    # openmm_build.add_com_restraint's weights
+    masses = np.concatenate([c.element_masses for c in chains]).astype(float)
     first = np.arange(len(masses)) < chains[0].n_atoms
     wa, wb = (np.where(g, masses, 0.0) / masses[g].sum() for g in (first, ~first))
     return dict(wa=wa, wb=wb, r0=r0, k=k)

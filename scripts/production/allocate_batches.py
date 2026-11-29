@@ -1,12 +1,12 @@
 """Production batches (scripts/production/run_production.sh input) from a sequence draw: a text file with one system per
-line or a directory of CSVs with a `seq` column (e.g. mdset_draw_15_15_35_35/). A system is one chain N-RESIDUES-C with
-one-letter residues, or two chains joined by "_" (a dimer, Ace-RCVV-Nme_-KD-Nhe): N is Ace or empty, C is Nme, Nhe or
-empty, an empty end charged (Ace-RCVV-Nme, Ace-RCVV-Nhe, -RCVV- for a zwitterion). n_res and atoms are summed over the
-chains. Every system in a batch has exactly the same n_states, and atom counts as close as possible.
+line or a directory of CSVs with a `seq` column. A system is one chain N-RESIDUES-C with one-letter residues, or two
+chains joined by "_" (a dimer, Ace-RCVV-Nme_-KD-Nhe): N is Ace or empty, C is Nme, Nhe or empty, an empty end charged
+(Ace-RCVV-Nme, Ace-RCVV-Nhe, -RCVV- for a zwitterion). n_res and atoms are summed over the chains. Every system in a
+batch has exactly the same n_states, and atom counts as close as possible.
 Force fields: at each n_res, a --ff14sb-frac share of the systems (exact count, ranked by a stable hash of the system
 name and --seed) is assigned to ff14sbonlysc, the rest to gb99dms; on top of that an overlap share, likewise drawn at
 each n_res, also runs in the other force field: --overlap at n_res 1 falling linearly to --overlap-end at
---overlap-end-res residues (held there beyond). The long systems dominate the cost, so on systems.txt of 2026-10-30
+--overlap-end-res residues (held there beyond). The long systems dominate the cost, so on the production draw
 (1-40 residues) 30% -> 0 at 35 costs 6.2% more compute than one force field each (-> 0 at 30 3.8%, -> 1% at 40 9.6%).
 n_states = ceil(1.55 sqrt(atoms)), plus 1 with probability --p-plus, drawn from a stable hash of the system name and
 --seed (so adding sequences never redraws the others). Systems are grouped by n_states and run length, sorted by padded
@@ -22,12 +22,11 @@ Atom counts are exact tleap counts (AMBER residues, His as HIE): caps add Ace 6 
 Run length: <= 24 residues 12.5 ns with frames every 50 ps (12500 steps at 4 fs), else 25 ns with frames every 100 ps
 (25000 steps), 250 frames per rung either way (the protocol's run lengths; frames 10x sparser than its 5 / 10 ps so
 the production output fits on scratch: ~8 TB instead of ~58 TB). Phases: n_res up to each --phases bound, then the rest,
-so the short systems can run
-first (run_production.sh works through the phases in order). Systems are grouped by force field, phase and run length
-as well as n_states, so a batch never mixes them.
+so the short systems can be run first. Systems are grouped by force field, phase and run length as well as n_states, so
+a batch never mixes them.
 Writes OUT_DIR/<ff>/phase<k>/batch_XXXXX.txt (one system per line, three-letter, e.g. Ace-Ala-...-Nme,
-Ace-Ala-Nme_Lys-Asp) + batch_XXXXX.json sidecars, numbered per phase (OUT_DIR/<ff> is BATCH_DIR for run_production.sh
-with FF=<ff>), and OUT_DIR/allocation.csv (one row per system and force field).
+Ace-Ala-Nme_Lys-Asp) + batch_XXXXX.json sidecars, numbered per phase (each batch_XXXXX.txt is run_production.sh's
+SEQ_FILE, run with FF=<ff>), and OUT_DIR/allocation.csv (one row per system and force field).
 usage: python allocate_batches.py IN OUT_DIR [--phases 10 20] [--ff14sb-frac 0.35] [--overlap 0.3] [--overlap-end 0]
     [--overlap-end-res 35] [--p-plus 0.3] [--budget-small 24e6] [--budget-large 48e6] [--budget-split 276]
     [--min-runs 3] [--seed 0]
