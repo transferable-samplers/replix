@@ -1,10 +1,10 @@
 # Replix
 
-So you want hundreds of thousands of replica-exchange simulations of peptides? You're in the right place!
+A JAX library built for **high-throughput, massively parallel replica-exchange molecular dynamics**.
 
-A JAX library for **energies, forces, MD and replica-exchange MD of one or more molecular systems, batched on a GPU**, with OpenMM-checked force fields, fused Pallas kernels and exact resumes built in!
+Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas. Replix runs many systems of different sizes in one batch, with everything kept on the device. Its force terms reproduce GB99dms, ff14SBonlysc + GBn2 and ff14SB + OBC1, and its integrator follows OpenMM's `LangevinMiddleIntegrator`.
 
-Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas. OpenMM runs one small system per GPU context, leaving most of the device idle. Replix instead runs many systems of different sizes in one batch, with everything kept on the device. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`, both checked against OpenMM.
+This flexibility also lets Replix serve batched energy and force evaluations in training pipelines!
 
 ?> For how systems, tables, kernels and the simulation loops fit together, and the reasons behind the boundaries between them, see [Design](design.md)!
 
@@ -58,6 +58,30 @@ print(records["accepted"][0].sum(0) / records["proposed"][0].sum(0))  # swap rat
 
 `positions[:, 0]` is the 300 K trajectory, padded to `spec.n_atoms` atoms of which the first `params.n_atoms` are real. The run takes about a minute on a CPU, and `state` carries on from where it stopped: another `remd.run(tables, state)` extends it.
 
+Or evaluate energies and forces for a batch of different systems in one call:
+
+```python
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import replix as rx
+
+# Two different systems in one batch: a capped alanine (22 atoms) and an Ace-Ala + Ace-Asp pair (36 atoms)
+params_a, _, xa = rx.SystemParams.from_pdb("examples/Ace-Ala-Nme.pdb", "gb99dms")
+params_b, _, xb = rx.SystemParams.from_pdb("examples/Ace-Ala_Ace-Asp.pdb", "gb99dms")
+systems = [rx.table_parts(params_a), rx.table_parts(params_b)]
+
+spec = rx.make_spec(systems)  # padded to the larger system
+tables = rx.pair_tables(spec, rx.make_atom_tables(spec, systems))  # row s: system s
+x = rx.pad_positions([xa, xb], spec.n_atoms)  # (2, n_atoms, 3) nm, zero-padded
+
+energy_and_force = rx.make_energy_and_force_fn(spec)
+e, f = energy_and_force(tables, x)  # (2,) kJ/mol, (2, n_atoms, 3) kJ/mol/nm
+```
+
+The smaller system is padded with ghost atoms that contribute nothing. A new batch that fits the same spec reuses the compiled function, so a training loop compiles it once (see [Mixed Systems](mixed-systems.md)).
+
 `jax` and `numpy` are pinned in `pyproject.toml`, and `constraints.txt` pins everything they pull in: the Pallas kernels follow `jax.experimental.pallas`, which changes between JAX releases, so other versions are untested. `openmm` is an extra (`pip install -e '.[openmm]'`, included in `dev`), only needed to build systems: a saved system loads and runs without it.
 
 > On a machine without a GPU, leave out `cuda12`: the XLA kernels (the default) run on the CPU.
@@ -83,6 +107,10 @@ Three force fields are supported, all implicit-solvent.
 | `ff14sb-obc1` | ff14SB (`amber14-all.xml`) | OBC1 (`implicit/obc1.xml`) | none |
 
 All three are built with `CutoffNonPeriodic` at 2 nm. By default `rx.build_system` adds flat-bottom chirality restraints (every C-alpha, Thr / Ile C-beta) and trans omega restraints (every non-X-Pro peptide bond).
+
+## Acknowledgements
+
+Replix builds on [OpenMM](https://openmm.org): systems are built with it, its integrator and force terms are what Replix reproduces, and its Reference platform is what Replix's energies and forces are checked against. Its REMD follows the conventions of [openmmtools](https://github.com/choderalab/openmmtools), and OpenMM / openmmtools REMD runs are what Replix's dynamics are compared with. The GB99dms force field is by Joe Greener ([GB99dms](https://github.com/greener-group/GB99dms), Greener, 2024), and its files are distributed here under their MIT licence.
 
 ## License
 

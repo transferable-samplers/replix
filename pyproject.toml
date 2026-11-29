@@ -9,7 +9,7 @@ description = "Energies, forces, MD and replica-exchange MD of one or more syste
 readme = "README.md"
 requires-python = ">= 3.12"
 license = "Apache-2.0"
-license-files = ["LICENSE", "src/replix/system/forcefields/*_LICENSE"]
+license-files = ["LICENSE", "NOTICE", "src/replix/kernels/OpenMM_LICENSE", "src/replix/system/forcefields/*_LICENSE"]
 authors = [{ name = "Charlie B. Tan" }]
 # Pinned to the versions Replix was validated with (2026-10-30; the Pallas kernels follow jax.experimental.pallas,
 # which changes between jax releases). constraints.txt also pins everything these pull in:
@@ -24,7 +24,7 @@ dependencies = [
 [project.optional-dependencies]
 cuda12 = ["jax[cuda12]==0.11.2"]  # Replix on an NVIDIA GPU (CUDA 12 wheels, no system CUDA toolkit needed)
 openmm = ["openmm==8.4.0.post2"]  # building systems (SystemParams.from_pdb / from_openmm); not used once they are saved
-dev = ["openmm[cuda12]==8.4.0.post2", "pre-commit>=3.6"]  # OpenMM's CUDA platform: the reference the checks and benchmarks compare against
+dev = ["openmm[cuda12]==8.4.0.post2", "pre-commit>=3.6"]  # OpenMM's CUDA platform: what the benchmarks and REMD comparisons run against (the checks use Reference)
 
 [project.urls]
 Repository = "https://github.com/transferable-samplers/replix"

@@ -1,0 +1,13 @@
+Replix
+Copyright 2026 Charlie B. Tan
+
+This product includes third-party material under the MIT License; each licence
+is kept next to the files it covers:
+
+- Analytic gradients adapted from OpenMM's Reference platform, Portions copyright
+  (c) 2006-2016 Stanford University and Simbios: src/replix/kernels/OpenMM_LICENSE
+- GB99dms force field, Copyright (c) 2023 Joe G Greener:
+  src/replix/system/forcefields/GB99dms_LICENSE
+- ff14SBonlysc force field converted by openmmforcefields, Copyright (c) 2016-2019
+  Chodera lab // Memorial Sloan Kettering Cancer Center, Pande group // Stanford
+  University: src/replix/system/forcefields/openmmforcefields_LICENSE

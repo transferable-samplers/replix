@@ -16,7 +16,7 @@ source .venv/bin/activate
 uv pip install -e '.[cuda12,dev]' -c constraints.txt
 ```
 
-The `dev` extra adds OpenMM with its CUDA platform (the reference the checks compare against) and `pre-commit`. Anything, compute nodes included, then runs with `.venv/bin/python`.
+The `dev` extra adds OpenMM with its CUDA platform (what the benchmarks and REMD comparisons run against; the checks use the Reference platform) and `pre-commit`. Anything, compute nodes included, then runs with `.venv/bin/python`.
 
 > Building PDBs (`scripts/production/build_production_pdbs.py`) also needs AmberTools' `tleap`.
 
