@@ -222,6 +222,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# replix
+# Replix
 *.out
 .venv-export/

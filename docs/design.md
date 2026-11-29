@@ -2,13 +2,13 @@
 
 This page describes how the in-house simulation code fits together: building systems, turning them into tables, the force kernels, the integrator, and MD / REMD on the device. The goal is to make the responsibilities of each component clear and explain the design decisions behind the boundaries between them.
 
-?> replix is built on [JAX](https://docs.jax.dev/). A JAX function is compiled per set of static arguments and input shapes, so most decisions here come down to one question: what is fixed at compile time, and what is an argument? The answer throughout is that the **spec** (padded sizes, force-field constants, precision, kernels, timesteps, layout) is static, and **everything else** (which systems, positions, velocities, temperatures, keys) is an array argument.
+?> Replix is built on [JAX](https://docs.jax.dev/). A JAX function is compiled per set of static arguments and input shapes, so most decisions here come down to one question: what is fixed at compile time, and what is an argument? The answer throughout is that the **spec** (padded sizes, force-field constants, precision, kernels, timesteps, layout) is static, and **everything else** (which systems, positions, velocities, temperatures, keys) is an array argument.
 
 > Whilst attention has been given to defining a general architecture, changes may be made as required by future use.
 
 ## Motivation
 
-replix was written to generate a large dataset of implicit-solvent REMD simulations of peptides and peptide dimers: hundreds of thousands of runs, each of a small system (tens to hundreds of atoms) with tens of replicas. OpenMM runs one small system per GPU context, leaving most of the device idle. replix instead runs many systems of different sizes in one batch, with everything kept on the device.
+Replix was written to generate a large dataset of implicit-solvent REMD simulations of peptides and peptide dimers: hundreds of thousands of runs, each of a small system (tens to hundreds of atoms) with tens of replicas. OpenMM runs one small system per GPU context, leaving most of the device idle. Replix instead runs many systems of different sizes in one batch, with everything kept on the device.
 
 With that in mind, we've strived for the following:
 
@@ -60,10 +60,10 @@ OpenMM is imported only in the first step; JAX is touched only from `pair_tables
 
 ## System
 
-**Responsibility:** building the OpenMM `System` replix simulates and extracting it into plain arrays.
+**Responsibility:** building the OpenMM `System` Replix simulates and extracting it into plain arrays.
 
 - `openmm_build.create_system(topology, positions, forcefield, ...)` — creates the `System` (`CutoffNonPeriodic`, 2 nm) and adds the flat-bottom chirality and omega restraints, and optionally the two-chain COM restraint. `build_system(pdb, forcefield, ...)` reads a PDB, validates the starting structure (all-L, all-trans omega) and forwards its keywords to `create_system`.
-- `openmm_system.extract_amber_params` and friends — read the force-field parameters, restraints, masses and constraints out of the `System`. A force with no counterpart in replix raises, so nothing is dropped silently.
+- `openmm_system.extract_amber_params` and friends — read the force-field parameters, restraints, masses and constraints out of the `System`. A force with no counterpart in Replix raises, so nothing is dropped silently.
 - `params.SystemParams` — the result: numpy arrays and Python scalars, with `save` / `load`. It holds two sets of masses: the System's particle masses (the integrator's, after HMR) and the topology's OpenMM element masses (the COM restraint's weights).
 
 `backbone.py` and `geometry.py` hold the start-structure helpers used by the production pipeline (PPII backbone, rotamer relief, the check for bonds threaded through rings).

@@ -1,5 +1,5 @@
 """The checks that need no GPU and only the PDBs shipped in examples/: python checks/test_cpu.py [PDB_DIR]
-(replix installed with the openmm extra, pip install -e ".[openmm]"; or PYTHONPATH=src). Run by ``make test`` and CI.
+(Replix installed with the openmm extra, pip install -e ".[openmm]"; or PYTHONPATH=src). Run by ``make test`` and CI.
 
 1. The package imports and builds both example systems (a capped monomer and a two-chain dimer with its COM restraint)
    for every force field.

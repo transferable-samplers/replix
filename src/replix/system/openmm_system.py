@@ -1,4 +1,4 @@
-"""Everything replix reads from an OpenMM ``System``: force-field parameters, flat-bottom torsion restraints,
+"""Everything Replix reads from an OpenMM ``System``: force-field parameters, flat-bottom torsion restraints,
 distance constraints and masses (``params.SystemParams.from_openmm``).
 
 The force-field parameter extraction (``extract_amber_params`` and its helpers) returns numpy arrays
@@ -173,18 +173,18 @@ def extract_amber_params(system: Any) -> dict[str, Any]:
         if kind is None:
             if not isinstance(force, elsewhere):
                 raise ValueError(
-                    f"{type(force).__name__}: a force replix has no term for (it would be dropped). Supported: "
+                    f"{type(force).__name__}: a force Replix has no term for (it would be dropped). Supported: "
                     f"{', '.join(k.__name__ for k in (*extractors, *elsewhere))}"
                 )
             continue
         if kind in seen:
-            raise ValueError(f"more than one {kind.__name__}: replix reads one of each")
+            raise ValueError(f"more than one {kind.__name__}: Replix reads one of each")
         seen.add(kind)
         extractors[kind](force)
     missing = [k.__name__ for k in (openmm.NonbondedForce, openmm.CustomGBForce) if k not in seen]
     if missing:
         raise ValueError(
-            f"the System has no {' or '.join(missing)}: replix simulates implicit-solvent systems (GB99dms, "
+            f"the System has no {' or '.join(missing)}: Replix simulates implicit-solvent systems (GB99dms, "
             "ff14SBonlysc + implicit/gbn2, ff14SB + implicit/obc1), not vacuum ones"
         )
     p.update(arrays)
@@ -249,7 +249,7 @@ def _extract_nonbonded(force: Any, out: dict, p: dict) -> None:
 
     method = force.getNonbondedMethod()
     if method not in (NonbondedForce.NoCutoff, NonbondedForce.CutoffNonPeriodic):
-        raise ValueError("NonbondedForce: a periodic nonbonded method; replix supports NoCutoff and CutoffNonPeriodic")
+        raise ValueError("NonbondedForce: a periodic nonbonded method; Replix supports NoCutoff and CutoffNonPeriodic")
     cutoff = force.getCutoffDistance().value_in_unit(unit.nanometer)
     rf_dielectric = force.getReactionFieldDielectric()
     p["nb_cutoff"] = cutoff

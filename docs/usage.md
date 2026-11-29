@@ -1,6 +1,6 @@
 # Usage
 
-> If you haven't already, follow the [Quickstart](README.md#quickstart) to install replix.
+> If you haven't already, follow the [Quickstart](README.md#quickstart) to install Replix.
 
 This page covers the functional `rx.` API, for callers who want energies, forces, MD or REMD of their own systems. It's organised by how many systems you have and when you know them:
 
@@ -10,7 +10,7 @@ This page covers the functional `rx.` API, for callers who want energies, forces
 
 All three use the same functions; they differ only in how the spec and the tables are made.
 
-!> replix needs float64 for the `"mixed"` (the default) and `"float64"` precisions and for every MD / REMD run (the swap criterion uses float64 potentials). Enable it before anything else: `jax.config.update("jax_enable_x64", True)`.
+!> Replix needs float64 for the `"mixed"` (the default) and `"float64"` precisions and for every MD / REMD run (the swap criterion uses float64 potentials). Enable it before anything else: `jax.config.update("jax_enable_x64", True)`.
 
 Everything supported is exported at the top level (`rx.`); the modules underneath (`replix.kernels`, `replix.system`, `replix.simulation`) are internals.
 
@@ -30,7 +30,7 @@ energy_and_force = rx.make_energy_and_force_fn(spec)  # built from the spec ...
 e, f = energy_and_force(tables, x)                    # ... called on the tables
 ```
 
-- `SystemParams` — everything replix knows about one system (force-field parameters, restraints, masses, distance constraints), with no OpenMM object behind it.
+- `SystemParams` — everything Replix knows about one system (force-field parameters, restraints, masses, distance constraints), with no OpenMM object behind it.
 - `TableParts` — a system (or one chain of one) taken apart into its force field's constants and its own unpadded arrays. Made once per system or chain, and cacheable.
 - `BatchSpec` — everything static and hashable: the padded sizes, the force field's global constants, the precision and which kernel each term uses. Builders take a spec and compile against it.
 - tables — a pytree of arrays with a leading system axis, every system padded to the spec. `make_atom_tables` builds them in numpy on the host; `pair_tables` moves them to the device and forms the nonbonded pair matrices. The functions only accept tables that have been through `pair_tables`.
@@ -61,14 +61,14 @@ If you already have an OpenMM `System` (GB99dms, ff14SBonlysc/GBn2 or ff14SB/OBC
 params = rx.SystemParams.from_openmm(system, topology)
 ```
 
-!> `from_openmm` raises for anything it cannot represent, naming it: a force replix has no term for (`CMAPTorsionForce`, a custom restraint, ...), a system without an implicit-solvent force, a periodic nonbonded method. Distance constraints are supported for bonds to hydrogens (`constraints="HBonds"`) only.
+!> `from_openmm` raises for anything it cannot represent, naming it: a force Replix has no term for (`CMAPTorsionForce`, a custom restraint, ...), a system without an implicit-solvent force, a periodic nonbonded method. Distance constraints are supported for bonds to hydrogens (`constraints="HBonds"`) only.
 
 The topology provides the atoms' element masses (`params.element_masses`), which are kept alongside the System's particle masses (`params.masses`):
 
 - `masses` — the integrator's masses, after hydrogen mass repartitioning if any.
 - `element_masses` — OpenMM's element masses (`atom.element.mass`), the weights of the two-chain COM restraint.
 
-!> The element masses are **OpenMM's** element table (standard atomic weights: H 1.007947, C 12.01078, N 14.00672, O 15.99943), not the Amber force fields' particle masses (H 1.008, C 12.01, N 14.01, O 16.00). So the two differ slightly even without HMR. `build_system`'s COM restraint is weighted by the OpenMM values, so that HMR leaves the Hamiltonian unchanged, and replix follows it everywhere.
+!> The element masses are **OpenMM's** element table (standard atomic weights: H 1.007947, C 12.01078, N 14.00672, O 15.99943), not the Amber force fields' particle masses (H 1.008, C 12.01, N 14.01, O 16.00). So the two differ slightly even without HMR. `build_system`'s COM restraint is weighted by the OpenMM values, so that HMR leaves the Hamiltonian unchanged, and Replix follows it everywhere.
 
 Without a topology, `element_masses` is `None`: the system works everywhere except as a chain in a COM restraint made by `join_table_parts`, which raises.
 

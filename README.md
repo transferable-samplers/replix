@@ -1,8 +1,8 @@
-# replix
+# Replix
 
 Energies, forces, MD and replica-exchange MD of **one or more molecular systems, batched on a GPU** with JAX.
 
-replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`.
+Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`.
 
 ## Install
 
@@ -10,7 +10,7 @@ replix is an implicit-solvent peptide simulation engine, written to generate lar
 git clone https://github.com/transferable-samplers/replix.git
 cd replix
 
-# A virtual environment with replix in editable mode, pinned to the validated versions
+# A virtual environment with Replix in editable mode, pinned to the validated versions
 uv venv --python 3.12 .venv
 uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
 ```
@@ -23,6 +23,6 @@ The [docs](docs/README.md) start with a quickstart on the PDBs in `examples/`, t
 
 ## License
 
-replix is released under the Apache License 2.0 (see `LICENSE`).
+Replix is released under the Apache License 2.0 (see `LICENSE`).
 
 The GB99dms and ff14SBonlysc force-field files under `src/replix/system/forcefields/` are third-party and MIT licensed (see the licence files alongside them).

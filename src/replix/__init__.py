@@ -1,4 +1,4 @@
-"""replix: energies, forces, MD and replica-exchange MD of one or more systems, batched on a GPU with JAX.
+"""Replix: energies, forces, MD and replica-exchange MD of one or more systems, batched on a GPU with JAX.
 
     import jax; jax.config.update("jax_enable_x64", True)
     import replix as rx

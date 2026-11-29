@@ -7,7 +7,7 @@
 # PDB_DIR: <system>.pdb for every system (scripts/production/build_production_pdbs.py builds them with tleap).
 # OUT: runs go to OUT/data/remd/<system>_seed$SEED. Rerunning the same command resumes from the last checkpoint.
 # Environment: FF (gb99dms, the default, or ff14sbonlysc), SEED (default 0), EXTRA (flags appended after the protocol's,
-#   so they override it: EXTRA="--time-ns 0.02" for a smoke test), PYTHON (default python, with replix installed).
+#   so they override it: EXTRA="--time-ns 0.02" for a smoke test), PYTHON (default python, with Replix installed).
 # Protocol: ladder from 295-310 K (peaking at 300 K) to 975-1000 K, drawn per system; timestep 4 fs sqrt(300 K / T)
 #   in 0.25 fs tiers down to 2 fs; swaps every 125 steps; HBonds, hydrogen mass 3 Da, Langevin 1/ps; COM sphere for
 #   dimers at 2.2-2.4 x (Rg_A + Rg_B); starts from a PPII backbone, minimized, annealed 100 / 800 / 600 ps at 1000 K;

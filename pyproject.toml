@@ -11,7 +11,7 @@ requires-python = ">= 3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "src/replix/system/forcefields/*_LICENSE"]
 authors = [{ name = "Charlie B. Tan" }]
-# Pinned to the versions replix was validated with (2026-10-30; the Pallas kernels follow jax.experimental.pallas,
+# Pinned to the versions Replix was validated with (2026-10-30; the Pallas kernels follow jax.experimental.pallas,
 # which changes between jax releases). constraints.txt also pins everything these pull in:
 #   uv venv --python 3.12 .venv && uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
 # then anything (compute nodes included) runs with .venv/bin/python, no uv needed. Building PDBs
@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cuda12 = ["jax[cuda12]==0.11.2"]  # replix on an NVIDIA GPU (CUDA 12 wheels, no system CUDA toolkit needed)
+cuda12 = ["jax[cuda12]==0.11.2"]  # Replix on an NVIDIA GPU (CUDA 12 wheels, no system CUDA toolkit needed)
 openmm = ["openmm==8.4.0.post2"]  # building systems (SystemParams.from_pdb / from_openmm); not used once they are saved
 dev = ["openmm[cuda12]==8.4.0.post2", "pre-commit>=3.6"]  # OpenMM's CUDA platform: the reference the checks and benchmarks compare against
 
@@ -109,12 +109,12 @@ ignore = [
     "D105",   # missing docstring in magic method
     "D107",   # missing docstring in __init__
 
-    # replix: its docstrings run the summary into the body
+    # Replix: its docstrings run the summary into the body
     "D102",   # missing docstring in public method
     "D205",   # blank line after summary
     "D415",   # summary ending punctuation
     "D403",   # capitalized first word: docstrings often start with a variable name
-    "PT018",  # composite assertions: replix asserts are not pytest tests
+    "PT018",  # composite assertions: Replix asserts are not pytest tests
     "UP038",  # isinstance(x, X | Y): deprecated in ruff
 ]
 

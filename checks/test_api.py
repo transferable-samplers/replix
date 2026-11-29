@@ -1,5 +1,5 @@
 """Checks of the functional interface (everything ``replix`` exports): python checks/test_api.py [PDB_DIR]
-(replix installed, uv pip install -e ".[cuda12,dev]" -c constraints.txt; or PYTHONPATH=src). Written for a GPU; on a
+(Replix installed, uv pip install -e ".[cuda12,dev]" -c constraints.txt; or PYTHONPATH=src). Written for a GPU; on a
 CPU the Pallas comparisons are skipped and the MD checks take a few minutes.
 
 1. SystemParams: save / load round trip; loading and using one needs no openmm; the builder takes only TableParts.

@@ -1,4 +1,4 @@
-"""Build the OpenMM ``System`` replix simulates, with the chirality and omega restraints on by default.
+"""Build the OpenMM ``System`` Replix simulates, with the chirality and omega restraints on by default.
 
 Angles are in degrees and force constants in kcal/mol/rad^2. openmm is only imported inside the functions.
 """
@@ -273,7 +273,7 @@ def create_system(
     com_k: float = 1000.0,
     com_r0_factor: float = COM_R0_FACTOR,
 ) -> openmm.System:
-    """The OpenMM ``System`` replix simulates for ``topology`` (a PDB's, ``build_system``; or e.g. one chain of one,
+    """The OpenMM ``System`` Replix simulates for ``topology`` (a PDB's, ``build_system``; or e.g. one chain of one,
     via ``app.Modeller``): CutoffNonPeriodic with a 2 nm cutoff, implicit solvent, the chirality and omega restraints
     on by default, no COM restraint unless asked for. No structure check (``validate_native_geometry``);
     ``positions_nm`` are read only by the chirality restraint's own check of the native impropers.

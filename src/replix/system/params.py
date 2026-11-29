@@ -1,6 +1,6 @@
 """A system as plain numpy arrays.
 
-``SystemParams`` is everything replix needs to know about one system (force-field parameters, flat-bottom torsion
+``SystemParams`` is everything Replix needs to know about one system (force-field parameters, flat-bottom torsion
 restraints, the two-chain COM restraint, masses, element masses, distance constraints), with no OpenMM object behind
 it: build one with ``SystemParams.from_openmm(system, topology)`` or ``SystemParams.from_pdb(path, forcefield)`` (both
 import openmm lazily), or ``load`` one saved earlier. ``batch.table_parts`` turns it into the table builder's form

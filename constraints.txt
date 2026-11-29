@@ -1,4 +1,4 @@
-# The packages replix runs on (jax, numpy, openmm and what they pull in, CUDA 12 libraries included), pinned to the
+# The packages Replix runs on (jax, numpy, openmm and what they pull in, CUDA 12 libraries included), pinned to the
 # versions in the validated environment (2026-10-30). The development tools (pre-commit) are not pinned. Install with
 # the package:
 #   uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt

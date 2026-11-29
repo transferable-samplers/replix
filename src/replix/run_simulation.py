@@ -1,4 +1,4 @@
-r"""Production simulations with replix, replica exchange (``--mode remd``, the default) or plain MD (``--mode md``).
+r"""Production simulations with Replix, replica exchange (``--mode remd``, the default) or plain MD (``--mode md``).
 
 REMD: minimize -> optional anneal -> warmup -> DEO REMD, with the runs of one or more sequences (one run per sequence
 and seed) batched in one ``replix.make_remd``.
@@ -38,7 +38,7 @@ same whether its seeds (or other sequences) are batched together or run one per 
 state to save, and a crash before the first checkpoint replays the same anneal and warmup.
 
 One directory per (sequence, seed) run, ``<out_root>/data/remd/<sequence>_seed<s>`` (``data/md`` for MD):
-    run_settings.json (every argument, the rung count and ladder, the COM restraint radius, the replix commit; a
+    run_settings.json (every argument, the rung count and ladder, the COM restraint radius, the Replix commit; a
     resume with different protocol settings is refused),
     temperatures.txt, start.pdb (the minimized structure), with --anneal anneal_snapshot.pdb (the starting
     structures, one model per rung), swap_rates.txt (cumulative, rewritten every chunk), checkpoint.npz,
@@ -379,7 +379,7 @@ def write_settings(
     batch: Batch, n_states: Sequence[int], com_r0: Sequence[float | None], a: argparse.Namespace
 ) -> None:
     """Write <run_dir>/run_settings.json (all arguments, the run's sequence, seed, rung count and ladder, COM restraint
-    radius (None without one), the replix commit), or, if it exists, raise when a protocol setting or the radius, rung
+    radius (None without one), the Replix commit), or, if it exists, raise when a protocol setting or the radius, rung
     count or ladder differs from it. ``n_states`` / ``com_r0``: per sequence.
     """
     try:

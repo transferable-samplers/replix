@@ -1,10 +1,10 @@
-# replix
+# Replix
 
 Energies, forces, MD and replica-exchange MD of **one or more molecular systems, batched on a GPU** with JAX.
 
-replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas, as fast as one GPU allows. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`, both checked against OpenMM.
+Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas, as fast as one GPU allows. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`, both checked against OpenMM.
 
-?> replix serves two kinds of user. **External callers** use the functional `rx.` API to get energies, forces, MD or REMD of their own systems (e.g. inside a data loader or a sampler), see [Usage](usage.md). **The production pipeline** (`python -m replix.run_simulation`) is one such caller, see [Production](production.md). How the pieces fit together is covered in [Design](design.md).
+?> Replix serves two kinds of user. **External callers** use the functional `rx.` API to get energies, forces, MD or REMD of their own systems (e.g. inside a data loader or a sampler), see [Usage](usage.md). **The production pipeline** (`python -m replix.run_simulation`) is one such caller, see [Production](production.md). How the pieces fit together is covered in [Design](design.md).
 
 ## Quickstart
 
@@ -63,6 +63,6 @@ All three are built with `CutoffNonPeriodic` at 2 nm. By default `rx.build_syste
 
 ## License
 
-replix is released under the Apache License 2.0.
+Replix is released under the Apache License 2.0.
 
 The GB99dms and ff14SBonlysc force-field files under `src/replix/system/forcefields/` are third-party, MIT licensed (see the licence files alongside them).

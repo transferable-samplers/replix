@@ -58,7 +58,7 @@ The production configuration uses every fused kernel (GPU only):
 
 One directory per (sequence, seed) run, `<out-root>/data/remd/<sequence>_seed<s>` (`data/md` for MD):
 
-- `run_settings.json` — every argument, the rung count and ladder, the COM restraint radius, and the replix commit.
+- `run_settings.json` — every argument, the rung count and ladder, the COM restraint radius, and the Replix commit.
 - `temperatures.txt`, `swap_rates.txt` (cumulative, rewritten every chunk), `progress.tsv` (a line per chunk).
 - `start.pdb` — the minimized structure; `anneal_snapshot.pdb` — the anneal starts, one model per rung.
 - `checkpoint.npz` — the sampler state.
@@ -96,4 +96,4 @@ scripts/production/run_production.sh BATCH.txt PDB_DIR OUT      # FF=gb99dms (de
 
 ### Reproducing the dataset
 
-This release runs the same protocol as the production dataset; it does not reproduce it bit for bit. The dataset was generated with a pre-release version of replix and without `--xla_gpu_deterministic_ops`, so its GPU runs were not bitwise reproducible to begin with, and the release draws the anneal's random numbers from different streams.
+This release runs the same protocol as the production dataset; it does not reproduce it bit for bit. The dataset was generated with a pre-release version of Replix and without `--xla_gpu_deterministic_ops`, so its GPU runs were not bitwise reproducible to begin with, and the release draws the anneal's random numbers from different streams.
