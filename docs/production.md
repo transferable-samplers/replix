@@ -1,6 +1,6 @@
 # Production
 
-`python -m replix.run_simulation` is the production pipeline: PDBs in, chunk files out. It is a caller of `rx.make_remd` / `rx.make_md` like any other (see [Usage](usage.md)), adding minimization, anneal starts, checkpoints and resume around them.
+`python -m replix.run_simulation` is the production pipeline: PDBs in, chunk files out. It is a caller of `rx.make_remd` / `rx.make_md` like any other (see [MD and REMD](simulation.md)), adding minimization, anneal starts, checkpoints and resume around them.
 
 > `scripts/production/run_production.sh` wraps `run_simulation` with the production protocol (see [Production Protocol](#production-protocol)). The flags below are documented in full by `python -m replix.run_simulation --help`.
 
@@ -8,11 +8,11 @@
 
 For each batch of sequences (one run per sequence and seed, all batched in one `make_remd`):
 
-1. **Build**: `build_system` per sequence, padded to the largest with ghost atoms (`make_spec`, `--atom-multiple`).
-2. **Minimize**: float64 L-BFGS with the constrained bonds held (`minimize_with_constraints`), every system through one compiled function of the padded batch; optionally starting from a PPII backbone (`--start ppii`) and with the chains of a dimer pulled apart first (`--min-chain-separation-nm`). The result is checked (all-L, trans omega; `--allow-cis-pro` accepts a cis X-Pro) and written to `start.pdb`.
-3. **Anneal** (optional, `--anneal`): every replica gets its own anneal (`md.anneal`), heated from the bottom rung to `--anneal-temp`, held, then cooled linearly to its own rung, with the production integrator, NaN retries and blow-up check. Each replica starts REMD from its last frame and velocities (`anneal_snapshot.pdb`).
-4. **Warmup** (`--warmup-ns`, 0 for none): REMD on the warmup streams, recording nothing.
-5. **Production**: `--frames-per-chunk` frames per `run` call, after which the chunk is written and the sampler checkpointed.
+1. **Build** — `build_system` per sequence, padded to the largest with ghost atoms (`make_spec`, `--atom-multiple`).
+2. **Minimize** — float64 L-BFGS with the constrained bonds held (`minimize_with_constraints`), every system through one compiled function of the padded batch; optionally starting from a PPII backbone (`--start ppii`) and with the chains of a dimer pulled apart first (`--min-chain-separation-nm`). The result is checked (all-L, trans omega; `--allow-cis-pro` accepts a cis X-Pro) and written to `start.pdb`.
+3. **Anneal** (optional, `--anneal`) — every replica gets its own anneal (`md.anneal`), heated from the bottom rung to `--anneal-temp`, held, then cooled linearly to its own rung, with the production integrator, NaN retries and blow-up check. Each replica starts REMD from its last frame and velocities (`anneal_snapshot.pdb`).
+4. **Warmup** (`--warmup-ns`, 0 for none) — REMD on the warmup streams, recording nothing.
+5. **Production** — `--frames-per-chunk` frames per `run` call, after which the chunk is written and the sampler checkpointed.
 
 `--mode md` runs the same pipeline with one replica per run at `--temperature` through `make_md`.
 
@@ -33,15 +33,15 @@ python -m replix.run_simulation --mode md --temperature 300 --seq-file sequences
 
 `--seq-file` holds one system per line (`Ace-Ala-Lys-Nme`, or two chains joined by `_` for a dimer), and `--pdb-dir` a flat directory of `<sequence>.pdb`.
 
-?> `--n-states` takes one integer for every sequence or one per `--seq-idx`. Every sequence's replicas are topped up to the largest count with throwaway copies, so batch sequences of similar size and `n_states`.
+`--time-ns` and `--warmup-ns` must be whole numbers of iterations (`--steps-per-swap` steps of `--timestep-fs`); anything else is an error rather than a silently shorter run.
 
-!> `--time-ns` and `--warmup-ns` must be whole numbers of iterations (`--steps-per-swap` steps of `--timestep-fs`); anything else is an error rather than a silently shorter run.
+> `--n-states` takes one integer for every sequence or one per `--seq-idx`. Every sequence's replicas are topped up to the largest count with throwaway copies, so batch sequences of similar size and `n_states`.
 
 ### Resuming
 
 Rerunning the same command continues from the last checkpoint, exactly, and exits at once if the runs have already reached `--time-ns`. Raising `--time-ns` extends the runs, giving the same result as having asked for the longer run in the first place.
 
-!> A resume with different protocol settings (recorded in `run_settings.json`) is refused. `--start` and `--allow-cis-pro` only apply when a run starts, so they are not compared.
+> A resume with different protocol settings (recorded in `run_settings.json`) is refused. `--start` and `--allow-cis-pro` only apply when a run starts, so they are not compared.
 
 ### Speed
 
@@ -64,10 +64,8 @@ One directory per (sequence, seed) run, `<out-root>/data/remd/<sequence>_seed<s>
 - `checkpoint.npz` — the sampler state.
 - `chunks/chunk_<first iteration>.npz`:
   - `iterations`, `states` (rung held by each replica), `potential` (kJ/mol), `accepted` / `proposed` (neighbour swaps);
-  - `frame_iterations`, `positions` / `velocities` (n_frames, n_states, n_atoms, 3) float32, **demultiplexed by rung** (`--frame-states` keeps only the coldest; `--no-frame-velocities` records no velocities);
+  - `frame_iterations`, `positions` / `velocities` `(n_frames, n_states, n_atoms, 3)` float32, **demultiplexed by rung** (`--frame-states` keeps only the coldest; `--no-frame-velocities` records no velocities);
   - `nan_iterations` / `nan_states` / `nan_attempts` — every propagation attempt that came back NaN and was retried.
-
----
 
 ## Production Protocol
 

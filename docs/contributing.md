@@ -11,8 +11,9 @@ Clone the repository and install in editable mode, pinned to the validated envir
 ```bash
 git clone https://github.com/transferable-samplers/replix.git
 cd replix
-uv venv --python 3.12 .venv
-uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
+uv venv .venv --python=3.12
+source .venv/bin/activate
+uv pip install -e '.[cuda12,dev]' -c constraints.txt
 ```
 
 The `dev` extra adds OpenMM with its CUDA platform (the reference the checks compare against) and `pre-commit`. Anything, compute nodes included, then runs with `.venv/bin/python`.
@@ -22,7 +23,7 @@ The `dev` extra adds OpenMM with its CUDA platform (the reference the checks com
 ### Enable pre-commit hooks
 
 ```bash
-uv run pre-commit install
+pre-commit install
 ```
 
 Hooks will now run automatically on every `git commit`. The pre-commit configuration enforces ruff formatting and linting (including type annotations on everything in `src/`), housekeeping hooks and secret scanning. The same hooks run in CI on pull requests to `main`.
@@ -32,14 +33,14 @@ Hooks will now run automatically on every `git commit`. The pre-commit configura
 **Format + lint (auto-fix):**
 
 ```bash
-uv run pre-commit run ruff --all-files
-uv run pre-commit run ruff-format --all-files
+pre-commit run ruff --all-files
+pre-commit run ruff-format --all-files
 ```
 
 **Run all pre-commit hooks on the entire repo:**
 
 ```bash
-uv run pre-commit run --all-files   # or: make format
+pre-commit run --all-files   # or: make format
 ```
 
 ## Running Checks
@@ -70,8 +71,8 @@ python checks/test_api.py    # the full API check
 python checks/compare_runs.py OUT_OLD OUT_NEW   # IDENTICAL, or the first differing arrays
 ```
 
-!> GPU runs are only bitwise reproducible with deterministic XLA ops. `regression_run.sh` sets `XLA_FLAGS=--xla_gpu_deterministic_ops=true`; set it yourself for any other old-vs-new comparison.
+> GPU runs are only bitwise reproducible with deterministic XLA ops. `regression_run.sh` sets `XLA_FLAGS=--xla_gpu_deterministic_ops=true`; set it yourself for any other old-vs-new comparison.
 
 `checks/md_run.sh OUT` does the same for `--mode md` and checks what it wrote.
 
-?> The XLA-CPU energies differ slightly across host CPUs, so compare runs made on the same machine.
+> The XLA-CPU energies differ slightly across host CPUs, so compare runs made on the same machine.

@@ -1,10 +1,12 @@
 # Replix
 
-Energies, forces, MD and replica-exchange MD of **one or more molecular systems, batched on a GPU** with JAX.
+So you want hundreds of thousands of replica-exchange simulations of peptides? You're in the right place!
 
-Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas, as fast as one GPU allows. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`, both checked against OpenMM.
+A JAX library for **energies, forces, MD and replica-exchange MD of one or more molecular systems, batched on a GPU**, with OpenMM-checked force fields, fused Pallas kernels and exact resumes built in!
 
-?> Replix serves two kinds of user. **External callers** use the functional `rx.` API to get energies, forces, MD or REMD of their own systems (e.g. inside a data loader or a sampler), see [Usage](usage.md). **The production pipeline** (`python -m replix.run_simulation`) is one such caller, see [Production](production.md). How the pieces fit together is covered in [Design](design.md).
+Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas. OpenMM runs one small system per GPU context, leaving most of the device idle. Replix instead runs many systems of different sizes in one batch, with everything kept on the device. Its force terms reproduce OpenMM's (GB99dms, ff14SBonlysc + GBn2, ff14SB + OBC1) and its integrator follows OpenMM's `LangevinMiddleIntegrator`, both checked against OpenMM.
+
+?> For how systems, tables, kernels and the simulation loops fit together, and the reasons behind the boundaries between them, see [Design](design.md)!
 
 ## Quickstart
 
@@ -13,45 +15,66 @@ Replix is an implicit-solvent peptide simulation engine, written to generate lar
 git clone https://github.com/transferable-samplers/replix.git
 cd replix
 
-# Create a virtual environment and install in editable mode, pinned to the validated versions
-uv venv --python 3.12 .venv
-uv pip install --python .venv -e ".[cuda12,dev]" -c constraints.txt
+# Create and activate a virtual environment
+uv venv .venv --python=3.12
+source .venv/bin/activate
+
+# Install in editable mode, pinned to the validated versions
+uv pip install -e '.[cuda12,dev]' -c constraints.txt
 ```
 
-Then compute your first energies and forces, on a PDB shipped in `examples/` (run from the repository root):
+Then build your first system and run REMD!
 
 ```python
 import jax
 
 jax.config.update("jax_enable_x64", True)
 
+import numpy as np
 import replix as rx
 
-params, topology, x0 = rx.SystemParams.from_pdb("examples/Ace-Ala-Nme.pdb", "gb99dms")
+# Build a system from a PDB (run from the repository root), with heavy hydrogens for 4 fs steps
+params, topology, x0 = rx.SystemParams.from_pdb("examples/Ace-Ala-Nme.pdb", "gb99dms", hydrogen_mass=3.0)
 systems = [rx.table_parts(params)]
+
+# Minimize it in float64, holding the constrained bonds
+spec64 = rx.make_spec(systems, "float64")
+tables64 = rx.pair_tables(spec64, rx.make_atom_tables(spec64, systems))
+(x_min,) = rx.minimize_with_constraints(rx.make_energy_and_force_fn(spec64), tables64, [params], [x0])
+
+# Run REMD: 6 replicas on a 300-450 K ladder, a swap attempt every 125 steps
 spec = rx.make_spec(systems)
 tables = rx.pair_tables(spec, rx.make_atom_tables(spec, systems))
+ladder = rx.geometric_temps(300.0, 450.0, 6)
+remd = rx.make_remd(spec, n_states=6, timestep_fs=4.0, n_steps=25_000, steps_per_swap=125, steps_per_frame=250)
 
-energy_and_force = rx.make_energy_and_force_fn(spec)
-energies, forces = energy_and_force(tables, rx.pad_positions([x0], spec.n_atoms))
-print(energies)  # (1,) kJ/mol; forces: (1, n_atoms, 3) kJ/mol/nm
+starts = np.repeat(x_min[None], 6, axis=0)  # every replica from the minimized structure
+state = remd.init(tables, [starts], [ladder], rx.run_key(0, "Ace-Ala-Nme")[None])
+state, records = remd.run(tables, state)  # 100 ps: 200 swap attempts, 100 frames
+
+((positions, velocities),) = remd.demultiplex(records)  # frames by rung: (100, 6, n_atoms, 3) nm
+print(records["accepted"][0].sum(0) / records["proposed"][0].sum(0))  # swap rate of each neighbouring pair
 ```
 
-> `jax` and `numpy` are pinned in `pyproject.toml`, and `constraints.txt` pins everything they pull in. The Pallas kernels follow `jax.experimental.pallas`, which changes between JAX releases, so other versions are untested.
-> `openmm` is an extra (`pip install -e ".[openmm]"`, included in `dev`). It is only needed to build systems: a saved system loads and runs without it.
+`positions[:, 0]` is the 300 K trajectory, padded to `spec.n_atoms` atoms of which the first `params.n_atoms` are real. The run takes about a minute on a CPU, and `state` carries on from where it stopped: another `remd.run(tables, state)` extends it.
+
+`jax` and `numpy` are pinned in `pyproject.toml`, and `constraints.txt` pins everything they pull in: the Pallas kernels follow `jax.experimental.pallas`, which changes between JAX releases, so other versions are untested. `openmm` is an extra (`pip install -e '.[openmm]'`, included in `dev`), only needed to build systems: a saved system loads and runs without it.
+
 > On a machine without a GPU, leave out `cuda12`: the XLA kernels (the default) run on the CPU.
 
-For the full API, including mixed batches of systems at compile time and at runtime, see [Usage](usage.md). For development setup and the checks, see [Contributing](contributing.md).
+For building systems, energies and forces, see [Usage](usage.md). For MD, annealing and the REMD options, see [MD and REMD](simulation.md). For batches of different systems, at compile time and at runtime, see [Mixed Systems](mixed-systems.md). For the pipeline that generates the datasets, see [Production](production.md). For development setup and the checks, see [Contributing](contributing.md).
 
 ## Features
 
-- **Batched**: every function takes a batch of systems of different sizes, padded with non-interacting ghost atoms, and `vmap`s over it.
-- **Functional**: builders fix what is static (padded sizes, force-field constants, precision, kernels, timesteps) and return pure functions of arrays (tables, positions, temperatures, keys). A new set of systems that fits the same spec reuses the compiled functions.
-- **On the device**: one MD / REMD call is one jitted loop: propagation, swaps, NaN retries and frame recording all stay on the GPU until the call ends.
-- **Fast paths**: fused Pallas kernels for the pair terms, the bonded terms and the SHAKE / RATTLE constraint solve, alongside XLA references.
-- **Reproducible**: counter-based random streams, so a run is fixed by its root key whatever else shares its batch, and resumes exactly.
+- **Batched** — every function takes a batch of systems of different sizes, padded with non-interacting ghost atoms, and `vmap`s over it.
+- **Functional** — builders fix what is static (padded sizes, force-field constants, precision, kernels, timesteps) and return pure functions of arrays (tables, positions, temperatures, keys). A new set of systems that fits the same spec reuses the compiled functions.
+- **On the device** — one MD / REMD call is one jitted loop: propagation, swaps, NaN retries and frame recording all stay on the GPU until the call ends.
+- **Fast paths** — fused Pallas kernels for the pair terms, the bonded terms and the SHAKE / RATTLE constraint solve, alongside XLA references.
+- **Reproducible** — counter-based random streams, so a run is fixed by its root key whatever else shares its batch, and resumes exactly.
 
 ## Force Fields
+
+Three force fields are supported, all implicit-solvent.
 
 | Name | Protein | Solvent | Salt (kappa) |
 |---|---|---|---|
@@ -63,6 +86,6 @@ All three are built with `CutoffNonPeriodic` at 2 nm. By default `rx.build_syste
 
 ## License
 
-Replix is released under the Apache License 2.0.
+This repository is licensed under the Apache License 2.0 (see [LICENSE](https://github.com/transferable-samplers/replix/blob/main/LICENSE)).
 
-The GB99dms and ff14SBonlysc force-field files under `src/replix/system/forcefields/` are third-party, MIT licensed (see the licence files alongside them).
+The GB99dms and ff14SBonlysc force-field files under `src/replix/system/forcefields/` are third-party and MIT licensed (see the licence files alongside them).

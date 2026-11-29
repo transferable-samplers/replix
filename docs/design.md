@@ -1,8 +1,8 @@
 # Design
 
-This page describes how the in-house simulation code fits together: building systems, turning them into tables, the force kernels, the integrator, and MD / REMD on the device. The goal is to make the responsibilities of each component clear and explain the design decisions behind the boundaries between them.
+This page describes how the parts of Replix fit together: building systems, turning them into tables, the force kernels, the integrator, and MD / REMD on the device. The goal is to make the responsibilities of each part clear and explain the decisions behind the boundaries between them.
 
-?> Replix is built on [JAX](https://docs.jax.dev/). A JAX function is compiled per set of static arguments and input shapes, so most decisions here come down to one question: what is fixed at compile time, and what is an argument? The answer throughout is that the **spec** (padded sizes, force-field constants, precision, kernels, timesteps, layout) is static, and **everything else** (which systems, positions, velocities, temperatures, keys) is an array argument.
+Replix is built on [JAX](https://docs.jax.dev/). A JAX function is compiled per set of static arguments and input shapes, so most decisions here come down to one question: what is fixed at compile time, and what is an argument? The answer throughout is that the **spec** (padded sizes, force-field constants, precision, kernels, timesteps, layout) is static, and **everything else** (which systems, positions, velocities, temperatures, keys) is an array argument.
 
 > Whilst attention has been given to defining a general architecture, changes may be made as required by future use.
 
@@ -56,11 +56,9 @@ PDB / OpenMM System ──► SystemParams ──► TableParts ──► make_s
 
 OpenMM is imported only in the first step; JAX is touched only from `pair_tables` on.
 
----
-
 ## System
 
-**Responsibility:** building the OpenMM `System` Replix simulates and extracting it into plain arrays.
+`system/` builds the OpenMM `System` Replix simulates and extracts it into plain arrays:
 
 - `openmm_build.create_system(topology, positions, forcefield, ...)` — creates the `System` (`CutoffNonPeriodic`, 2 nm) and adds the flat-bottom chirality and omega restraints, and optionally the two-chain COM restraint. `build_system(pdb, forcefield, ...)` reads a PDB, validates the starting structure (all-L, all-trans omega) and forwards its keywords to `create_system`.
 - `openmm_system.extract_amber_params` and friends — read the force-field parameters, restraints, masses and constraints out of the `System`. A force with no counterpart in Replix raises, so nothing is dropped silently.
@@ -68,13 +66,11 @@ OpenMM is imported only in the first step; JAX is touched only from `pair_tables
 
 `backbone.py` and `geometry.py` hold the start-structure helpers used by the production pipeline (PPII backbone, rotamer relief, the check for bonds threaded through rings).
 
-?> The COM restraint built by `build_system` is weighted by **OpenMM's element masses** (`atom.element.mass`), i.e. on the molecule before hydrogen mass repartitioning, so HMR leaves the Hamiltonian unchanged. These are OpenMM's standard atomic weights, which differ slightly from the Amber force fields' particle masses (H 1.007947 vs 1.008, O 15.99943 vs 16.00, ...). `SystemParams` and `TableParts` carry them as `element_masses`, so that systems composed from chains with `join_table_parts` get the same restraint, bit for bit.
-
----
+> The COM restraint built by `build_system` is weighted by **OpenMM's element masses** (`atom.element.mass`), i.e. on the molecule before hydrogen mass repartitioning, so HMR leaves the Hamiltonian unchanged. These are OpenMM's standard atomic weights, which differ slightly from the Amber force fields' particle masses (H 1.007947 vs 1.008, O 15.99943 vs 16.00, ...). `SystemParams` and `TableParts` carry them as `element_masses`, so that systems composed from chains with `join_table_parts` get the same restraint, bit for bit.
 
 ## Tables
 
-**Responsibility:** turning systems into padded arrays that a single compiled function can serve.
+Systems are turned into padded arrays that a single compiled function can serve.
 
 ### TableParts
 
@@ -100,21 +96,19 @@ The padded sizes are the elementwise max over the given systems, raised to any `
 - `tables["energy"]` — the force terms' tables (`"com"`: the COM restraint; `"slots"`: the Pallas bonded kernel's).
 - `tables["dyn"]` — masses (and derived inverse masses, mobility mask, COM weights), distance constraints for the integrator, and `n_real`, each row's real atom count.
 
-These are numpy and O(n_atoms) per system: nothing per pair. `pair_tables(spec, tables)` moves them to the device and forms the nonbonded pair matrices (`energy.atom_to_pair_tables`, jitted, vmapped over systems). The energy functions refuse tables that have not been through it, and `pair_tables` refuses tables that already have.
+These are numpy and `O(n_atoms)` per system: nothing per pair. `pair_tables(spec, tables)` moves them to the device and forms the nonbonded pair matrices (`energy.atom_to_pair_tables`, jitted, vmapped over systems). The energy functions refuse tables that have not been through it, and `pair_tables` refuses tables that already have.
 
-?> Pair matrices are formed once per set of systems and passed in explicitly, not formed inside every call (which cost ~2% per propagator call) and not baked in as compile-time constants (which would recompile per batch).
+Pair matrices are formed once per set of systems and passed in explicitly, not formed inside every call (which cost ~2% per propagator call) and not baked in as compile-time constants (which would recompile per batch).
 
 ### Ghost atoms
 
-Padding atoms are **ghosts**: massless (so the integrator never moves them), with zero coefficients in every term, and placed by `place_ghosts` at the centroid of the row's real atoms plus (100 + k, 0, 0) nm for ghost k. There they contribute exactly zero energy and force, and never overlap each other, which would produce `0 × inf = NaN`. Ghost placement is the single rule, applied at every entry point: the energy / force functions per call, and `make_md` / `make_remd` `init` on the starting positions. Callers zero-pad (`pad_positions`) and never place ghosts themselves.
+Padding atoms are **ghosts**: massless (so the integrator never moves them), with zero coefficients in every term, and placed by `place_ghosts` at the centroid of the row's real atoms plus `(100 + k, 0, 0)` nm for ghost `k`. There they contribute exactly zero energy and force, and never overlap each other, which would produce `0 × inf = NaN`. Ghost placement is the single rule, applied at every entry point: the energy / force functions per call, and `make_md` / `make_remd` `init` on the starting positions. Callers zero-pad (`pad_positions`) and never place ghosts themselves.
 
 Padding bonded terms are zero-force-constant copies of a real term.
 
----
-
 ## Kernels
 
-**Responsibility:** the potential energy and its analytic gradient for one conformation of one system, as a pure function of (tables, positions).
+The kernels compute the potential energy and its analytic gradient for one conformation of one system, as a pure function of `(tables, positions)`:
 
 ```
 energy_and_grad = bonded    (bonded.py: bonds, angles, torsions, flat-bottom restraints)
@@ -128,7 +122,7 @@ Each term module has one handoff function (`make_bonded`, `make_nonbonded`) that
 
 | Term | XLA | Pallas (GPU, float32 compute) |
 |---|---|---|
-| Nonbonded | `"dense"`: full (n, n) pair matrices; `"unique"`: n(n-1)/2 pairs | Three fused passes: Born integral, pair terms, Born-radius chain rule |
+| Nonbonded | `"dense"`: full `(n, n)` pair matrices; `"unique"`: `n(n-1)/2` pairs | Three fused passes: Born integral, pair terms, Born-radius chain rule |
 | Bonded | Per-term gradient rows, gathered per atom | One fused kernel over per-atom "virtual rows" of terms |
 | Constraints | Jacobi SHAKE / RATTLE sweeps, unrolled into the step | One program per replica, multipliers in float32 or float64 |
 
@@ -137,15 +131,11 @@ Two choices run through all of them:
 - **Analytic gradients.** The gradient is computed alongside the energy rather than by reverse-mode autodiff, which avoids storing intermediates and lets the Pallas kernels recompute instead of writing per-pair values to memory.
 - **No scatters.** Every per-atom sum is a gather over a precomputed table, so results are deterministic and the Pallas kernels need no atomics.
 
-!> The Pallas kernels use hardware approximations for reciprocals, logs and exps (`FAST_MATH`) and sum in a different order, so they agree with the XLA paths to float32 rounding, not bit for bit. The float64 Pallas constraint kernel is the exception: it is bit-identical to the XLA sweeps.
-
----
+> The Pallas kernels use hardware approximations for reciprocals, logs and exps (`FAST_MATH`) and sum in a different order, so they agree with the XLA paths to float32 rounding, not bit for bit. The float64 Pallas constraint kernel is the exception: it is bit-identical to the XLA sweeps.
 
 ## Dynamics
 
-**Responsibility:** advancing positions and velocities of a batch of rows.
-
-`dynamics.make_propagator(spec, timestep_fs, ...)` is the bare integrator (internal: `make_md` / `make_remd` are its public faces). Each step follows OpenMM's `LangevinMiddleIntegrator` preceded by `CMMotionRemover`:
+`dynamics.make_propagator(spec, timestep_fs, ...)` is the bare integrator, advancing the positions and velocities of a batch of rows (internal: `make_md` / `make_remd` are its public faces). Each step follows OpenMM's `LangevinMiddleIntegrator` preceded by `CMMotionRemover`:
 
 1. remove the COM velocity;
 2. kick with F(x), then RATTLE;
@@ -158,11 +148,9 @@ Steps are a `lax.scan` within one call, `vmap`ped over rows. With a `system_inde
 
 The energy / force builders use the same row-to-system mapping (`batch.map_rows`) without the integrator: a direct `vmap` over tables and rows when row i is system i, the single system's tables unbatched under the `vmap` when there is one, and a per-row gather only with an explicit `system_index`.
 
----
-
 ## MD and REMD
 
-**Responsibility:** whole simulation loops on the device.
+`make_md` and `make_remd` are whole simulation loops on the device.
 
 `make_remd` advances several independent DEO replica-exchange runs together. Run k has `n_states[k]` replicas of system `system_of_run[k]`, its own ladder and its own root key; the replicas of all runs are concatenated along one flat axis (`Layout`). One `run` call is a single jitted `lax.scan` over iterations (`make_block`), and each iteration does:
 
@@ -175,11 +163,11 @@ The energy / force builders use the same row-to-system mapping (`batch.map_rows`
 
 A warmup is a flag of `run`, not a separate loop: `run(..., warmup=True)` runs the same block on the warmup streams with their own counter and records nothing. `md.anneal` is a host loop of such calls that replaces the temperatures in between, so a ramp reuses one compiled function and every update gets the NaN retries and the blow-up check.
 
-?> The state carries each replica's **temperature**, not its rung index. Ladders and rungs are derived from it (`remd.rungs`), so temperatures are ordinary arguments and new ladders of the same length reuse the compiled block.
+The state carries each replica's **temperature**, not its rung index. Ladders and rungs are derived from it (`remd.rungs`), so temperatures are ordinary arguments and new ladders of the same length reuse the compiled block.
 
 ### Random streams
 
-Every random number comes from a run's root key (`streams.run_key(seed, name)`) by `fold_in` chains: `(PROPAGATE, phase, iteration, attempt)` for Langevin noise, `(SWAP, phase, iteration)` for swap uniforms, `VELOCITY` for starting velocities, with warmup and production on separate phases. Keys are always one per run, shape (n_runs, 2). There is no generator state, so:
+Every random number comes from a run's root key (`streams.run_key(seed, name)`) by `fold_in` chains: `(PROPAGATE, phase, iteration, attempt)` for Langevin noise, `(SWAP, phase, iteration)` for swap uniforms, `VELOCITY` for starting velocities, with warmup and production on separate phases. Keys are always one per run, shape `(n_runs, 2)`. There is no generator state, so:
 
 - a run is fixed by its root key, its sampler state and the iteration number, and resumes exactly from a checkpoint;
 - no stream is reused across replicas, iterations, phases or retries;
@@ -187,9 +175,7 @@ Every random number comes from a run's root key (`streams.run_key(seed, name)`) 
 
 Per-sequence draws (jittered ladder endpoints, COM radius) come from the same key with seed 0, so all seeds of a sequence share them.
 
-!> GPU runs are only bitwise reproducible with `XLA_FLAGS=--xla_gpu_deterministic_ops=true`. Use it (or the CPU) for old-vs-new comparisons.
-
----
+> GPU runs are only bitwise reproducible with `XLA_FLAGS=--xla_gpu_deterministic_ops=true`. Use it (or the CPU) for old-vs-new comparisons.
 
 ## Validation
 
