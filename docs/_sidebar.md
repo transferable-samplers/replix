@@ -1,8 +1,4 @@
 - [Home](/)
 - [Usage](usage.md)
-- [MD and REMD](simulation.md)
-- [Mixed Systems](mixed-systems.md)
-- [Precision and Kernels](precision.md)
 - [Production](production.md)
-- [Design](design.md)
 - [Contributing](contributing.md)

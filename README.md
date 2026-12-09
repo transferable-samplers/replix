@@ -1,12 +1,12 @@
 # Replix
 
-A JAX library built for **high-throughput, massively parallel replica-exchange molecular dynamics**.
+A JAX library for high-throughput, massively parallel replica-exchange molecular dynamics.
 
 Replix is an implicit-solvent peptide simulation engine, written to generate large REMD datasets: thousands of small systems, each with tens of replicas. Replix runs many systems of different sizes in one batch, with everything kept on the device. Its force terms reproduce GB99dms, ff14SBonlysc + GBn2 and ff14SB + OBC1, and its integrator follows OpenMM's `LangevinMiddleIntegrator`.
 
-This flexibility also lets Replix serve batched energy and force evaluations in training pipelines!
+The same batching lets Replix serve energy and force evaluations in training pipelines.
 
-For further documentation, see the [docs](https://transferable-samplers.github.io/replix/#/)!
+> Replix is still in development: the API may change, and the [docs](https://transferable-samplers.github.io/replix/#/) are brief for now.
 
 ## Quickstart
 
@@ -23,7 +23,7 @@ source .venv/bin/activate
 uv pip install -e '.[cuda12,dev]' -c constraints.txt
 ```
 
-Then build your first system and run REMD!
+Build a system and run REMD:
 
 ```python
 import jax
@@ -80,11 +80,17 @@ energy_and_force = rx.make_energy_and_force_fn(spec)
 e, f = energy_and_force(tables, x)  # (2,) kJ/mol, (2, n_atoms, 3) kJ/mol/nm
 ```
 
-The smaller system is padded with ghost atoms that contribute nothing. A new batch that fits the same spec reuses the compiled function, so a training loop compiles it once (see [Mixed Systems](https://transferable-samplers.github.io/replix/#/mixed-systems)).
+The smaller system is padded with ghost atoms that contribute nothing. A new batch that fits the same spec reuses the compiled function, so a training loop compiles it once.
 
 > `openmm` is an extra (`pip install -e '.[openmm]'`, included in `dev`), only needed to build systems: a saved system loads and runs without it.
 
-For building systems, energies and forces, see [Usage](https://transferable-samplers.github.io/replix/#/usage). For MD, annealing and the REMD options, see [MD and REMD](https://transferable-samplers.github.io/replix/#/simulation). For batches of different systems, at compile time and at runtime, see [Mixed Systems](https://transferable-samplers.github.io/replix/#/mixed-systems). For the pipeline that generates the datasets, see [Production](https://transferable-samplers.github.io/replix/#/production). For how the parts fit together, see [Design](https://transferable-samplers.github.io/replix/#/design). For development setup and the checks, see [Contributing](https://transferable-samplers.github.io/replix/#/contributing).
+## Documentation
+
+The docs are still in development. For now there are short pages on:
+
+- [Usage](https://transferable-samplers.github.io/replix/#/usage) — building systems, energies and forces, MD and REMD, batches of different systems, precision and kernels.
+- [Production](https://transferable-samplers.github.io/replix/#/production) — the pipeline that generates the datasets.
+- [Contributing](https://transferable-samplers.github.io/replix/#/contributing) — development setup and the checks.
 
 ## Acknowledgements
 
